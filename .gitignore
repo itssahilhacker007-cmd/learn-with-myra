@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.myraa-data/
+cognition/*.json
+.env*
+!.env.example
+
+# Local credentials and key files
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
