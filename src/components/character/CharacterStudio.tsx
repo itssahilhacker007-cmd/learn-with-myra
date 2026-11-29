@@ -76,7 +76,7 @@ export const CharacterStudio: React.FC<CharacterStudioProps> = ({ initialCharact
   useEffect(() => {
     void refreshList().then((list) => {
       if (!characterId && list.length) setCharacterId(list[0].id);
-    });
+    }).catch(() => setMessage('Could not load characters. Check the local server and try again.'));
     studioApi.settings().then(setSettings).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

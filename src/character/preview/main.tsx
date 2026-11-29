@@ -116,8 +116,9 @@ const Preview: React.FC = () => {
   const [characterId, setCharacterId] = useState(() => new URLSearchParams(location.search).get('character') || DEFAULT_CHARACTER_ID);
   // Built-in plus locally imported characters (needs the MYRAA backend).
   const [characters, setCharacters] = useState(listCharacters());
+  const [listError, setListError] = useState(false);
   useEffect(() => {
-    void listAllCharacters().then((all) => setCharacters(all));
+    void listAllCharacters().then((all) => setCharacters(all)).catch(() => setListError(true));
   }, []);
   // 50% maps to 1.0, preserving the renderer's carefully tuned default.
   const [shinePercent, setShinePercent] = useState(50);
@@ -139,6 +140,7 @@ const Preview: React.FC = () => {
       />
 
       <div className="absolute top-4 left-4 z-50 flex flex-col gap-3 p-4 rounded-2xl bg-slate-950/70 border border-white/10 backdrop-blur-xl text-xs font-mono">
+        {listError && <p className="text-rose-300">Could not load characters from the local server.</p>}
         <div className="flex gap-2 items-center">
           <span className="text-slate-500 w-16">CHARACTER</span>
           <select

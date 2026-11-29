@@ -3,12 +3,12 @@
  *
  * Everything model-specific (bones, morphs, material roles, scale) comes from
  * the profile the importer generated; the look (lighting, shading, camera
- * feel, idle timing) is inherited from the built-in character so every
+ * feel, idle timing) uses model-independent defaults so every
  * imported model gets the same polished anime rendering without hand tuning.
  */
 import type { CharacterProfile } from '@/shared/character/profile';
 import type { BoneMap, CharacterConfig, MaterialRoleMap, MorphMap } from './types';
-import { evelynConfig } from './characters/evelyn';
+import { renderingDefaults } from './defaults';
 
 const BONE_SLOTS: Record<keyof BoneMap, string> = {
   root: 'ROOT', center: 'CENTER', groove: 'GROOVE', waist: 'WAIST', lowerBody: 'LOWER_BODY', upperBody: 'SPINE',
@@ -38,10 +38,10 @@ export function boneMapFromHumanoid(humanoid: Record<string, { bone: string }>):
   return map as unknown as BoneMap;
 }
 
-export function configFromProfile(profile: CharacterProfile, base: CharacterConfig = evelynConfig): CharacterConfig {
+export function configFromProfile(profile: CharacterProfile, base: typeof renderingDefaults = renderingDefaults): CharacterConfig {
   const bones = boneMapFromHumanoid(profile.skeleton.humanoid);
   return {
-    ...base,
+    ...structuredClone(base),
     id: profile.id,
     displayName: profile.displayName,
     modelUrl: `/user-characters/${encodeURIComponent(profile.id)}/${profile.model.file}`,
@@ -55,7 +55,7 @@ export function configFromProfile(profile: CharacterProfile, base: CharacterConf
     morphs: profile.morphs.map as MorphMap,
     materialRoles: profile.materials.roles as MaterialRoleMap,
     hiddenMaterials: [],
-    // Same framing as the built-in character: aim at the upper chest so the
+    // Generic portrait framing: aim at the upper chest so the
     // face is large and the character sits centred, not pushed off the bottom.
     camera: {
       ...base.camera,
