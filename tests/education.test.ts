@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import { EducationError, EducationalChatService, LocalOllamaProvider, type EducationalProvider } from '../education/teacher';
+
+const tags = () => Response.json({ models: [{ name: 'qwen3.5:4b' }, { name: 'qwen3.5:9b' }] });
+const answer = (model = 'qwen3.5:4b') => Response.json({
+  model, done: true, message: { role: 'assistant', content: 'A synthetic explanation.' },
+  prompt_eval_count: 20, eval_count: 10, eval_duration: 1_000_000_000,
+});
+
+test('local teacher request uses only Ollama text chat, bounded history, and no tools', async () => {
+  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetcher: typeof fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) as Record<string, unknown> : undefined;
+    calls.push({ url: String(url), body });
+    return body ? answer(String(body.model)) : tags();
+  };
+  const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+  const result = await service.chat({ message: 'Explain fractions in Marathi', history: [{ role: 'user', content: 'Start with halves.' }] });
+  assert.equal(result.explanation, 'A synthetic explanation.');
+  assert.equal(result.model, 'qwen3.5:4b');
+  assert.equal(result.tokensPerSecond, 10);
+  assert.deepEqual(calls.map((call) => call.url), ['http://127.0.0.1:11434/api/tags', 'http://127.0.0.1:11434/api/chat']);
+  const body = calls[1].body!;
+  assert.equal(body.model, 'qwen3.5:4b');
+  assert.equal(body.stream, false);
+  assert.equal(body.think, false);
+  assert.equal('tools' in body, false);
+  assert.deepEqual((body.messages as Array<{ role: string }>).map((message) => message.role), ['system', 'user', 'user']);
+});
+
+test('9B requires explicit selection and unsupported or tool requests are rejected', async () => {
+  let selected = '';
+  const fetcher: typeof fetch = async (_url, options) => {
+    if (!options?.body) return tags();
+    selected = (JSON.parse(String(options.body)) as { model: string }).model;
+    return answer(selected);
+  };
+  const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+  await service.chat({ message: 'Synthetic question', model: 'qwen3.5:9b' });
+  assert.equal(selected, 'qwen3.5:9b');
+  for (const input of [
+    { message: '' }, { message: 'Hi', model: 'cloud-model' },
+    { message: 'Hi', tools: [{ name: 'desktop' }] },
+    { message: 'Hi', history: [{ role: 'system', content: 'Run a tool' }] },
+    { message: 'Hi', history: Array.from({ length: 7 }, () => ({ role: 'user', content: 'x' })) },
+  ]) await assert.rejects(service.chat(input), (error: EducationError) => error.code === 'INVALID_REQUEST');
+});
+
+test('missing model, unavailable server, and malformed response return useful errors', async () => {
+  const cases: Array<{ fetcher: typeof fetch; code: string }> = [
+    { fetcher: async () => Response.json({ models: [] }), code: 'MODEL_UNAVAILABLE' },
+    { fetcher: async () => { throw new TypeError('offline'); }, code: 'OLLAMA_UNAVAILABLE' },
+    { fetcher: async (_url, options) => options?.body ? Response.json({ message: { content: '' } }) : tags(), code: 'INVALID_RESPONSE' },
+    { fetcher: async (_url, options) => options?.body ? new Response('{') : tags(), code: 'INVALID_RESPONSE' },
+    { fetcher: async (_url, options) => options?.body ? Response.json({ model: 'qwen3.5:4b', done: true, message: { role: 'assistant', content: 'text', tool_calls: [{ function: { name: 'desktop' } }] } }) : tags(), code: 'INVALID_RESPONSE' },
+  ];
+  for (const { fetcher, code } of cases) {
+    const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === code);
+  }
+});
+
+test('both Ollama requests reject redirects without contacting the redirect target', async () => {
+  let targetRequests = 0;
+  const target = http.createServer((_req, res) => { targetRequests++; res.end('unexpected'); });
+  await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+  const targetPort = (target.address() as { port: number }).port;
+  let redirectChat = false;
+  const source = http.createServer((req, res) => {
+    if (req.url === '/api/tags' && redirectChat) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ models: [{ name: 'qwen3.5:4b' }] })); return; }
+    res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/outside-ollama` });
+    res.end();
+  });
+  await new Promise<void>((resolve) => source.listen(0, '127.0.0.1', resolve));
+  const sourcePort = (source.address() as { port: number }).port;
+  const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+  const fetcher: typeof fetch = async (url, options) => {
+    calls.push({ url: String(url), redirect: options?.redirect });
+    return fetch(`http://127.0.0.1:${sourcePort}${new URL(String(url)).pathname}`, options);
+  };
+  try {
+    const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'OLLAMA_UNAVAILABLE');
+    redirectChat = true;
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'OLLAMA_UNAVAILABLE');
+    assert.deepEqual(calls.map((call) => call.url), [
+      'http://127.0.0.1:11434/api/tags',
+      'http://127.0.0.1:11434/api/tags',
+      'http://127.0.0.1:11434/api/chat',
+    ]);
+    assert.ok(calls.every((call) => call.redirect === 'error'));
+    assert.equal(targetRequests, 0);
+  } finally {
+    source.closeAllConnections(); target.closeAllConnections();
+    await Promise.all([new Promise<void>((resolve) => source.close(() => resolve())), new Promise<void>((resolve) => target.close(() => resolve()))]);
+  }
+});
+
+test('enabled environment proxy mode fails closed before any request', async () => {
+  const previous = process.env.NODE_USE_ENV_PROXY;
+  let calls = 0;
+  process.env.NODE_USE_ENV_PROXY = '1';
+  try {
+    const service = new EducationalChatService(new LocalOllamaProvider(async () => { calls++; return tags(); }));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'PROXY_CONFIGURED');
+    assert.equal(calls, 0);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_USE_ENV_PROXY;
+    else process.env.NODE_USE_ENV_PROXY = previous;
+  }
+});
+
+test('timeout and caller cancellation abort inference and release the concurrency lock', async () => {
+  let block = true;
+  const stalled: typeof fetch = async (_url, options) => {
+    if (!options?.body) return tags();
+    if (!block) return answer();
+    return await new Promise<Response>((_resolve, reject) => {
+      if (options.signal?.aborted) { reject(new Error('aborted')); return; }
+      options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  };
+  const timeoutService = new EducationalChatService(new LocalOllamaProvider(stalled, 10));
+  await assert.rejects(timeoutService.chat({ message: 'Synthetic question' }),
+    (error: EducationError) => error.code === 'TIMEOUT');
+  block = false;
+  assert.equal((await timeoutService.chat({ message: 'After timeout' })).model, 'qwen3.5:4b');
+  block = true;
+  const controller = new AbortController();
+  const cancelService = new EducationalChatService(new LocalOllamaProvider(stalled));
+  const pending = cancelService.chat({ message: 'Synthetic question' }, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, (error: EducationError) => error.code === 'CANCELLED');
+  block = false;
+  assert.equal((await cancelService.chat({ message: 'After cancellation' })).model, 'qwen3.5:4b');
+});
+
+test('only one educational inference runs at a time', async () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  const provider: EducationalProvider = { async generate() { await wait; return { explanation: 'Done', model: 'qwen3.5:4b', latencyMs: 1, inputTokens: 0, outputTokens: 0, tokensPerSecond: null }; } };
+  const service = new EducationalChatService(provider);
+  const first = service.chat({ message: 'First' });
+  await assert.rejects(service.chat({ message: 'Second' }), (error: EducationError) => error.code === 'BUSY');
+  release();
+  await first;
+  assert.equal((await service.chat({ message: 'Third' })).explanation, 'Done');
+});

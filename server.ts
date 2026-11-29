@@ -55,6 +55,7 @@ import {
   type ScreenVisionFrame,
 } from "./server_screenVision";
 import { ApiHubService, type ApiProviderStatus } from "./api_hub";
+import { registerEducationalRoutes } from "./education/teacher";
 
 dotenv.config();
 
@@ -727,6 +728,7 @@ async function startServer() {
     if (!localHost || !localOrigin) return res.status(403).json({ error: "MYRAA only accepts local requests." });
     next();
   });
+  registerEducationalRoutes(app);
   runtime.registerRoutes(app);
 
   const callApiHubTool = async (
