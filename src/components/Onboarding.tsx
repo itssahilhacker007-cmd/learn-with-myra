@@ -37,9 +37,11 @@ function Toggle({ label, description, checked, onChange }: { label: string; desc
 
 function CharacterStep({ active, onPick }: { active: string; onPick: (id: string) => void }) {
   const [characters, setCharacters] = useState<CharacterListing[] | null>(null);
+  const [listError, setListError] = useState(false);
   useEffect(() => {
-    void listAllCharacters().then(setCharacters);
+    void listAllCharacters().then(setCharacters).catch(() => setListError(true));
   }, []);
+  if (listError) return <p className="text-sm text-rose-300">Could not load characters. Check the local server and try again.</p>;
   if (!characters) return <Loader2 size={18} className="animate-spin text-slate-400" />;
   if (!characters.length) {
     return (

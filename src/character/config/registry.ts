@@ -44,22 +44,24 @@ export function listCharacters(): Array<{ id: string; displayName: string }> {
   return Object.values(CHARACTERS).map((c) => ({ id: c.id, displayName: c.displayName }));
 }
 
+class CharacterHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 /** Built-in plus locally imported characters. */
 export async function listAllCharacters(): Promise<CharacterListing[]> {
   const builtIn: CharacterListing[] = Object.values(CHARACTERS).map((c) => ({ id: c.id, displayName: c.displayName, source: 'built-in' }));
-  try {
-    const response = await fetch('/api/characters');
-    if (!response.ok) return builtIn;
-    const users = (await response.json()) as Array<{ id: string; displayName: string; restrictions: string[]; summary: CharacterListing['summary'] }>;
-    return [...builtIn, ...users.filter((u) => !(u.id in CHARACTERS)).map((u) => ({ id: u.id, displayName: u.displayName, source: 'user' as const, restrictions: u.restrictions, summary: u.summary }))];
-  } catch {
-    return builtIn;
-  }
+  const response = await fetch('/api/characters');
+  if (!response.ok) throw new CharacterHttpError(`Character listing is unavailable (${response.status}).`, response.status);
+  const users = (await response.json()) as Array<{ id: string; displayName: string; restrictions: string[]; summary: CharacterListing['summary'] }>;
+  return [...builtIn, ...users.filter((u) => !(u.id in CHARACTERS)).map((u) => ({ id: u.id, displayName: u.displayName, source: 'user' as const, restrictions: u.restrictions, summary: u.summary }))];
 }
 
 export async function fetchCharacterProfile(id: string): Promise<CharacterProfile> {
   const response = await fetch(`/api/characters/${encodeURIComponent(id)}`);
-  if (!response.ok) throw new Error(`Character "${id}" is not available (${response.status}).`);
+  if (!response.ok) throw new CharacterHttpError(`Character "${id}" is not available (${response.status}).`, response.status);
   return (await response.json()) as CharacterProfile;
 }
 
@@ -73,14 +75,15 @@ export async function resolveCharacter(id: string | undefined): Promise<{ config
     if (!imported) throw new Error(NO_CHARACTER);
     id = imported.id;
   }
+  let profile: CharacterProfile;
   try {
-    const profile = await fetchCharacterProfile(id);
-    return { config: configFromProfile(profile), profile };
+    profile = await fetchCharacterProfile(id);
   } catch (error) {
+    if (!(error instanceof CharacterHttpError) || error.status !== 404) throw error;
     // The chosen character was removed: fall back to any other import.
     const imported = (await listAllCharacters()).find((c) => c.source === 'user' && c.id !== id);
     if (!imported) throw new Error(NO_CHARACTER);
-    const profile = await fetchCharacterProfile(imported.id);
-    return { config: configFromProfile(profile), profile };
+    profile = await fetchCharacterProfile(imported.id);
   }
+  return { config: configFromProfile(profile), profile };
 }

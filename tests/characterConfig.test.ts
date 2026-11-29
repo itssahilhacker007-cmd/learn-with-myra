@@ -44,3 +44,80 @@ test('registry resolves empty, imported, unavailable and built-in selections', a
     globalThis.fetch = original;
   }
 });
+
+test('network failure does not switch characters', async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    throw new TypeError('Network unavailable');
+  };
+  try {
+    await assert.rejects(resolveCharacter('selected'), { message: 'Network unavailable' });
+    assert.deepEqual(requests, ['/api/characters/selected']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('HTTP 500 does not switch characters and retains status', async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return new Response('', { status: 500 });
+  };
+  try {
+    await assert.rejects(resolveCharacter('selected'), (error: Error & { status?: number }) => error.status === 500);
+    assert.deepEqual(requests, ['/api/characters/selected']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('invalid profile does not switch characters', async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return Response.json({ id: 'selected' });
+  };
+  try {
+    await assert.rejects(resolveCharacter('selected'));
+    assert.deepEqual(requests, ['/api/characters/selected']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('malformed profile response does not switch characters', async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return new Response('{', { headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await assert.rejects(resolveCharacter('selected'), SyntaxError);
+    assert.deepEqual(requests, ['/api/characters/selected']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('listing failures do not become a confirmed empty installation', async () => {
+  const original = globalThis.fetch;
+  for (const failure of [
+    () => { throw new TypeError('Network unavailable'); },
+    () => new Response('', { status: 500 }),
+    () => new Response('{', { headers: { 'Content-Type': 'application/json' } }),
+  ]) {
+    globalThis.fetch = async (url) => String(url) === '/api/characters/removed' ? new Response('', { status: 404 }) : failure();
+    try {
+      await assert.rejects(resolveCharacter(undefined), (error: Error) => error.message !== NO_CHARACTER);
+      await assert.rejects(resolveCharacter('removed'), (error: Error) => error.message !== NO_CHARACTER);
+    } finally {
+      globalThis.fetch = original;
+    }
+  }
+});
