@@ -1,0 +1,310 @@
+{
+  "notice": "Entirely synthetic development data. No official textbook mapping, student information, or real asset rights are represented.",
+  "catalog": {
+    "subjects": [
+      {
+        "subjectId": "demo:subject:science",
+        "label": "Sample Science",
+        "chapters": [
+          { "chapterId": "demo:chapter:sample-1", "label": "Sample chapter" }
+        ]
+      }
+    ]
+  },
+  "chapter": {
+    "chapterId": "demo:chapter:sample-1",
+    "subjectId": "demo:subject:science",
+    "title": "Sample chapter",
+    "topics": [
+      {
+        "topicId": "demo:topic:sample-parts",
+        "title": "Sample parts topic",
+        "objectiveIds": ["demo:objective:compare-parts"]
+      }
+    ]
+  },
+  "topic": {
+    "topicId": "demo:topic:sample-parts",
+    "chapterId": "demo:chapter:sample-1",
+    "title": "Sample parts topic",
+    "concepts": [
+      { "conceptId": "demo:concept:parts", "topicId": "demo:topic:sample-parts", "label": "Sample parts concept" }
+    ],
+    "objectives": [
+      { "objectiveId": "demo:objective:compare-parts", "topicId": "demo:topic:sample-parts", "description": "Compare two pictured parts in a synthetic exercise." }
+    ],
+    "lessonIds": ["demo:lesson:sample-parts-intro"],
+    "references": [
+      {
+        "referenceId": "demo:reference:sample-note",
+        "chapterId": "demo:chapter:sample-1",
+        "source": { "title": "Fictional demonstration note", "edition": "demo-only", "sourceKind": "other" },
+        "location": { "section": "example-1" },
+        "verificationStatus": "synthetic"
+      }
+    ]
+  },
+  "startSessionRequest": {
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "lessonId": "demo:lesson:sample-parts-intro"
+  },
+  "activeSession": {
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "state": "active",
+    "startedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "marathiSession": {
+    "sessionId": "session:00000000-0000-4000-8000-000000000002",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "mr",
+    "state": "active",
+    "startedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "mixedSession": {
+    "sessionId": "session:00000000-0000-4000-8000-000000000003",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "mixed",
+    "state": "active",
+    "startedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "messageRequest": {
+    "message": "Explain the sample picture in simple words.",
+    "clientRequestId": "00000000-0000-4000-8000-000000000101"
+  },
+  "teachingExplanation": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "turnId": "turn:00000000-0000-4000-8000-000000000201",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "responseLanguage": "en",
+    "languageFallback": false,
+    "intent": "explain",
+    "state": "ready",
+    "explanation": "Synthetic sample: compare the two colored areas in the picture.",
+    "explanationReview": "unreviewed_ai",
+    "followUp": { "questionId": "demo:question:sample-choice", "prompt": "Which picture shows the larger colored area?" },
+    "recommendedAssetId": "demo:asset:parts-visual",
+    "recommendedActivityId": "demo:activity:parts-choice",
+    "verifiedRefs": []
+  },
+  "progressiveHint": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "turnId": "turn:00000000-0000-4000-8000-000000000202",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "responseLanguage": "en",
+    "languageFallback": false,
+    "intent": "hint",
+    "state": "ready",
+    "explanation": "Look closely at the colored areas.",
+    "explanationReview": "unreviewed_ai",
+    "hint": { "level": 1, "text": "Try placing the pictures side by side." },
+    "verifiedRefs": []
+  },
+  "marathiResponse": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000002",
+    "turnId": "turn:00000000-0000-4000-8000-000000000203",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "mr",
+    "responseLanguage": "mr",
+    "languageFallback": false,
+    "intent": "explain",
+    "state": "ready",
+    "explanation": "हे फक्त नमुना स्पष्टीकरण आहे.",
+    "explanationReview": "unreviewed_ai",
+    "verifiedRefs": []
+  },
+  "languageFallbackResponse": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000003",
+    "turnId": "turn:00000000-0000-4000-8000-000000000204",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "mixed",
+    "responseLanguage": "en",
+    "languageFallback": true,
+    "intent": "explain",
+    "state": "uncertain",
+    "explanation": "A mixed-language explanation is unavailable; this synthetic English sample may help.",
+    "explanationReview": "system_fallback",
+    "verifiedRefs": []
+  },
+  "uncertainExplanation": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "turnId": "turn:00000000-0000-4000-8000-000000000205",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "responseLanguage": "en",
+    "languageFallback": false,
+    "intent": "redirect",
+    "state": "uncertain",
+    "explanation": "I am not sure of that explanation yet. Let us check a verified source.",
+    "explanationReview": "system_fallback",
+    "verifiedRefs": []
+  },
+  "contentUnavailable": {
+    "schemaVersion": 1,
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "turnId": "turn:00000000-0000-4000-8000-000000000206",
+    "topicId": "demo:topic:sample-parts",
+    "requestedLanguage": "en",
+    "responseLanguage": "en",
+    "languageFallback": false,
+    "intent": "redirect",
+    "state": "content_unavailable",
+    "explanation": "Verified content for this example is not available yet.",
+    "explanationReview": "system_fallback",
+    "verifiedRefs": []
+  },
+  "assetManifest": {
+    "schemaVersion": 1,
+    "assetId": "demo:asset:parts-visual",
+    "videoId": "demo:video:parts-demo",
+    "type": "video",
+    "chapterId": "demo:chapter:sample-1",
+    "topicIds": ["demo:topic:sample-parts"],
+    "conceptIds": ["demo:concept:parts"],
+    "supportedLanguages": ["en", "mr"],
+    "renditions": [
+      { "renditionId": "demo:rendition:parts-en", "role": "primary", "language": "en", "registryKey": "fixture/parts/en", "mediaType": "video/mp4", "durationMs": 12000 },
+      { "renditionId": "demo:rendition:parts-mr", "role": "primary", "language": "mr", "registryKey": "fixture/parts/mr", "mediaType": "video/mp4", "durationMs": 12000 },
+      { "renditionId": "demo:rendition:parts-captions-mr", "role": "captions", "language": "mr", "registryKey": "fixture/parts/captions-mr", "mediaType": "text/vtt" },
+      { "renditionId": "demo:rendition:parts-transcript-en", "role": "transcript", "language": "en", "registryKey": "fixture/parts/transcript-en", "mediaType": "text/plain" },
+      { "renditionId": "demo:rendition:parts-narration-en", "role": "narration", "language": "en", "registryKey": "fixture/parts/narration-en", "mediaType": "audio/mpeg" }
+    ],
+    "sceneIds": ["demo:scene:parts-intro"],
+    "animationIds": ["demo:animation:parts-highlight"],
+    "playbackActions": ["play", "pause", "seek", "highlight"],
+    "highlightableElementIds": ["colored-area"],
+    "staticFallbackAssetId": "demo:asset:parts-static",
+    "license": {
+      "source": "Fictional fixture creator",
+      "owner": "Fictional fixture owner",
+      "licenseId": "FICTIONAL-NOT-A-LICENSE",
+      "usageEvidence": "Synthetic placeholder only; unsuitable as evidence for actual asset approval.",
+      "evidenceKind": "fictional_fixture"
+    },
+    "status": "approved"
+  },
+  "assetSelection": {
+    "assetId": "demo:asset:parts-visual",
+    "selectedLanguage": "mr",
+    "languageFallback": false,
+    "reason": "matched"
+  },
+  "gameDefinition": {
+    "schemaVersion": 1,
+    "gameId": "demo:game:parts-choice",
+    "activityId": "demo:activity:parts-choice",
+    "renderer": "2d",
+    "objectiveIds": ["demo:objective:compare-parts"],
+    "answerKinds": ["choice"],
+    "serverRuleId": "demo-rule:parts-choice"
+  },
+  "questionDelivery": {
+    "questionId": "demo:question:sample-choice",
+    "objectiveId": "demo:objective:compare-parts",
+    "prompt": "Choose the picture with the larger colored area in this synthetic example.",
+    "answerKind": "choice",
+    "options": [
+      { "optionId": "a", "label": "Picture A" },
+      { "optionId": "b", "label": "Picture B" }
+    ]
+  },
+  "activityStart": {
+    "activityRunId": "run:00000000-0000-4000-8000-000000000301",
+    "sessionId": "session:00000000-0000-4000-8000-000000000001",
+    "activityId": "demo:activity:parts-choice",
+    "gameId": "demo:game:parts-choice",
+    "questions": [
+      {
+        "questionId": "demo:question:sample-choice",
+        "objectiveId": "demo:objective:compare-parts",
+        "prompt": "Choose the picture with the larger colored area in this synthetic example.",
+        "answerKind": "choice",
+        "options": [
+          { "optionId": "a", "label": "Picture A" },
+          { "optionId": "b", "label": "Picture B" }
+        ]
+      }
+    ],
+    "state": "active"
+  },
+  "activityCorrectRequest": {
+    "clientRequestId": "00000000-0000-4000-8000-000000000102",
+    "responses": [
+      { "questionId": "demo:question:sample-choice", "answer": { "kind": "choice", "optionId": "b" } }
+    ],
+    "completion": "complete"
+  },
+  "activityCorrectResponse": {
+    "activityRunId": "run:00000000-0000-4000-8000-000000000301",
+    "state": "completed",
+    "feedback": "Synthetic correct completion.",
+    "remainingQuestionIds": [],
+    "score": { "earned": 1, "possible": 1 },
+    "progressRevision": 2
+  },
+  "activityIncorrectResponse": {
+    "activityRunId": "run:00000000-0000-4000-8000-000000000301",
+    "state": "completed",
+    "feedback": "Synthetic incorrect answer; try the hint next time.",
+    "remainingQuestionIds": [],
+    "score": { "earned": 0, "possible": 1 },
+    "progressRevision": 2
+  },
+  "activityIncompleteRequest": {
+    "clientRequestId": "00000000-0000-4000-8000-000000000103",
+    "responses": [],
+    "completion": "incomplete"
+  },
+  "activityIncompleteResponse": {
+    "activityRunId": "run:00000000-0000-4000-8000-000000000301",
+    "state": "incomplete",
+    "feedback": "The synthetic activity is unfinished.",
+    "remainingQuestionIds": ["demo:question:sample-choice"],
+    "progressRevision": 1
+  },
+  "answerRequest": {
+    "questionId": "demo:question:sample-choice",
+    "answer": { "kind": "choice", "optionId": "b" },
+    "clientRequestId": "00000000-0000-4000-8000-000000000104"
+  },
+  "answerCorrectFeedback": {
+    "questionId": "demo:question:sample-choice",
+    "correct": true,
+    "feedback": "Synthetic correct feedback.",
+    "progressRevision": 2
+  },
+  "answerIncorrectFeedback": {
+    "questionId": "demo:question:sample-choice",
+    "correct": false,
+    "feedback": "Synthetic incorrect feedback; compare the areas again.",
+    "hintLevel": 1,
+    "progressRevision": 2
+  },
+  "duplicateRequest": {
+    "firstRequest": { "clientRequestId": "00000000-0000-4000-8000-000000000104", "questionId": "demo:question:sample-choice", "answer": { "kind": "choice", "optionId": "b" } },
+    "exactRetry": { "clientRequestId": "00000000-0000-4000-8000-000000000104", "questionId": "demo:question:sample-choice", "answer": { "kind": "choice", "optionId": "b" } },
+    "replayedResponse": { "questionId": "demo:question:sample-choice", "correct": true, "feedback": "Synthetic correct feedback.", "progressRevision": 2 },
+    "changedPayloadError": { "error": { "code": "IDEMPOTENCY_CONFLICT", "message": "This request ID was used with different content." } }
+  },
+  "progress": {
+    "revision": 2,
+    "objectives": [
+      { "objectiveId": "demo:objective:compare-parts", "state": "practiced" }
+    ],
+    "unlockedActivityIds": ["demo:activity:parts-choice"]
+  },
+  "errors": {
+    "busy": { "error": { "code": "BUSY", "message": "The teaching service is busy. Try again shortly." } },
+    "unavailable": { "error": { "code": "SERVICE_UNAVAILABLE", "message": "The local teaching service is unavailable." } },
+    "timeout": { "error": { "code": "TIMEOUT", "message": "The teaching request took too long." } }
+  }
+}
