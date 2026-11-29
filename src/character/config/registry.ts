@@ -7,26 +7,25 @@
  */
 import type { CharacterConfig } from './types';
 import type { CharacterProfile } from '@/shared/character/profile';
-import { evelynConfig } from './characters/evelyn';
 import { configFromProfile } from './fromProfile';
 
 /**
  * Public installers (npm run dist:public) ship without the bundled model:
  * its licence forbids redistribution. Each user imports their own character.
  */
-export const PUBLIC_BUILD = import.meta.env.VITE_MYRAA_PUBLIC === '1';
+export const PUBLIC_BUILD = import.meta.env?.VITE_MYRAA_PUBLIC === '1';
 
-export const CHARACTERS: Record<string, CharacterConfig> = PUBLIC_BUILD ? {} : {
-  [evelynConfig.id]: evelynConfig,
-};
+export const CHARACTERS: Record<string, CharacterConfig> = {};
 
-export const DEFAULT_CHARACTER_ID = evelynConfig.id;
+export const DEFAULT_CHARACTER_ID = '';
 
 /** Raised when there is no character to show yet (public build, nothing imported). */
 export const NO_CHARACTER = 'NO_CHARACTER';
 
 export function getCharacterConfig(id: string = DEFAULT_CHARACTER_ID): CharacterConfig {
-  return CHARACTERS[id] ?? CHARACTERS[DEFAULT_CHARACTER_ID] ?? evelynConfig;
+  const config = CHARACTERS[id] ?? Object.values(CHARACTERS)[0];
+  if (!config) throw new Error(NO_CHARACTER);
+  return config;
 }
 
 export function isBuiltInCharacter(id: string): boolean {
@@ -67,7 +66,7 @@ export async function fetchCharacterProfile(id: string): Promise<CharacterProfil
 /** Resolve any character id to a runnable config (and its profile if imported). */
 export async function resolveCharacter(id: string | undefined): Promise<{ config: CharacterConfig; profile?: CharacterProfile }> {
   if (id && id in CHARACTERS) return { config: getCharacterConfig(id) };
-  if (!id && !PUBLIC_BUILD) return { config: getCharacterConfig() };
+  if (!id && Object.keys(CHARACTERS).length) return { config: getCharacterConfig() };
   if (!id) {
     // Public build: the first imported character, if any.
     const imported = (await listAllCharacters()).find((c) => c.source === 'user');
@@ -78,7 +77,6 @@ export async function resolveCharacter(id: string | undefined): Promise<{ config
     const profile = await fetchCharacterProfile(id);
     return { config: configFromProfile(profile), profile };
   } catch (error) {
-    if (!PUBLIC_BUILD) throw error;
     // The chosen character was removed: fall back to any other import.
     const imported = (await listAllCharacters()).find((c) => c.source === 'user' && c.id !== id);
     if (!imported) throw new Error(NO_CHARACTER);
