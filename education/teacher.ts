@@ -24,10 +24,16 @@ export class LocalOllamaProvider implements EducationalProvider {
   constructor(private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 120_000) {}
 
   async generate(model: string, messages: EducationalMessage[], callerSignal?: AbortSignal): Promise<EducationalResult> {
+    // Node can proxy fetch() when this opt-in is enabled. Fail closed rather than
+    // allowing a local model request to travel through an environment proxy.
+    if (process.env.NODE_USE_ENV_PROXY === '1' || process.env.NODE_OPTIONS?.includes('--use-env-proxy')
+      || process.execArgv.includes('--use-env-proxy')) {
+      throw new EducationError('PROXY_CONFIGURED', 'Local model requests cannot use environment proxy mode.', 503);
+    }
     const started = Date.now();
     const { signal, timedOut, cancelledByCaller, cleanup } = composeSignal({ signal: callerSignal, timeoutMs: this.timeoutMs });
     try {
-      const listed = await this.fetcher(`${OLLAMA_ORIGIN}/api/tags`, { signal });
+      const listed = await this.fetcher(`${OLLAMA_ORIGIN}/api/tags`, { signal, redirect: 'error' });
       if (!listed.ok) throw new EducationError('OLLAMA_UNAVAILABLE', 'The local model service is unavailable.', 503);
       const catalogue = await listed.json() as { models?: Array<{ name?: string }> };
       if (!Array.isArray(catalogue.models)) throw new EducationError('INVALID_RESPONSE', 'The local model list was invalid.', 502);
@@ -40,6 +46,7 @@ export class LocalOllamaProvider implements EducationalProvider {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model, messages: [{ role: 'system', content: TEACHER_INSTRUCTION }, ...messages], stream: false, think: false, options: { num_predict: 256 } }),
         signal,
+        redirect: 'error',
       });
       if (response.status === 404) throw new EducationError('MODEL_UNAVAILABLE', `The selected local model (${model}) is not installed.`, 503);
       if (!response.ok) throw new EducationError('OLLAMA_ERROR', `The local model returned HTTP ${response.status}.`, 502);

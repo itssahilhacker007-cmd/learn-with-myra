@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import { EducationError, EducationalChatService, LocalOllamaProvider, type EducationalProvider } from '../education/teacher';
 
@@ -61,20 +62,79 @@ test('missing model, unavailable server, and malformed response return useful er
   }
 });
 
-test('timeout and caller cancellation abort local inference', async () => {
+test('both Ollama requests reject redirects without contacting the redirect target', async () => {
+  let targetRequests = 0;
+  const target = http.createServer((_req, res) => { targetRequests++; res.end('unexpected'); });
+  await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+  const targetPort = (target.address() as { port: number }).port;
+  let redirectChat = false;
+  const source = http.createServer((req, res) => {
+    if (req.url === '/api/tags' && redirectChat) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ models: [{ name: 'qwen3.5:4b' }] })); return; }
+    res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/outside-ollama` });
+    res.end();
+  });
+  await new Promise<void>((resolve) => source.listen(0, '127.0.0.1', resolve));
+  const sourcePort = (source.address() as { port: number }).port;
+  const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+  const fetcher: typeof fetch = async (url, options) => {
+    calls.push({ url: String(url), redirect: options?.redirect });
+    return fetch(`http://127.0.0.1:${sourcePort}${new URL(String(url)).pathname}`, options);
+  };
+  try {
+    const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'OLLAMA_UNAVAILABLE');
+    redirectChat = true;
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'OLLAMA_UNAVAILABLE');
+    assert.deepEqual(calls.map((call) => call.url), [
+      'http://127.0.0.1:11434/api/tags',
+      'http://127.0.0.1:11434/api/tags',
+      'http://127.0.0.1:11434/api/chat',
+    ]);
+    assert.ok(calls.every((call) => call.redirect === 'error'));
+    assert.equal(targetRequests, 0);
+  } finally {
+    source.closeAllConnections(); target.closeAllConnections();
+    await Promise.all([new Promise<void>((resolve) => source.close(() => resolve())), new Promise<void>((resolve) => target.close(() => resolve()))]);
+  }
+});
+
+test('enabled environment proxy mode fails closed before any request', async () => {
+  const previous = process.env.NODE_USE_ENV_PROXY;
+  let calls = 0;
+  process.env.NODE_USE_ENV_PROXY = '1';
+  try {
+    const service = new EducationalChatService(new LocalOllamaProvider(async () => { calls++; return tags(); }));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'PROXY_CONFIGURED');
+    assert.equal(calls, 0);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_USE_ENV_PROXY;
+    else process.env.NODE_USE_ENV_PROXY = previous;
+  }
+});
+
+test('timeout and caller cancellation abort inference and release the concurrency lock', async () => {
+  let block = true;
   const stalled: typeof fetch = async (_url, options) => {
     if (!options?.body) return tags();
+    if (!block) return answer();
     return await new Promise<Response>((_resolve, reject) => {
       if (options.signal?.aborted) { reject(new Error('aborted')); return; }
       options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     });
   };
-  await assert.rejects(new EducationalChatService(new LocalOllamaProvider(stalled, 10)).chat({ message: 'Synthetic question' }),
+  const timeoutService = new EducationalChatService(new LocalOllamaProvider(stalled, 10));
+  await assert.rejects(timeoutService.chat({ message: 'Synthetic question' }),
     (error: EducationError) => error.code === 'TIMEOUT');
+  block = false;
+  assert.equal((await timeoutService.chat({ message: 'After timeout' })).model, 'qwen3.5:4b');
+  block = true;
   const controller = new AbortController();
-  const pending = new EducationalChatService(new LocalOllamaProvider(stalled)).chat({ message: 'Synthetic question' }, controller.signal);
+  const cancelService = new EducationalChatService(new LocalOllamaProvider(stalled));
+  const pending = cancelService.chat({ message: 'Synthetic question' }, controller.signal);
   controller.abort();
   await assert.rejects(pending, (error: EducationError) => error.code === 'CANCELLED');
+  block = false;
+  assert.equal((await cancelService.chat({ message: 'After cancellation' })).model, 'qwen3.5:4b');
 });
 
 test('only one educational inference runs at a time', async () => {
