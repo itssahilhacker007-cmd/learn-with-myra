@@ -148,3 +148,103 @@ test('only one educational inference runs at a time', async () => {
   await first;
   assert.equal((await service.chat({ message: 'Third' })).explanation, 'Done');
 });
+
+test('model discovery and inference bodies enforce streaming byte limits without Content-Length', async () => {
+  for (const phase of ['tags', 'chat'] as const) {
+    let cancelled = false;
+    const fetcher: typeof fetch = async (_url, options) => {
+      if (phase === 'tags' || options?.body) {
+        const chunkSize = phase === 'tags' ? 40_000 : 140_000;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new Uint8Array(chunkSize)); controller.enqueue(new Uint8Array(chunkSize)); },
+          cancel() { cancelled = true; },
+        }));
+      }
+      return tags();
+    };
+    const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+    await assert.rejects(service.chat({ message: 'Synthetic question' }),
+      (error: EducationError) => error.code === 'INVALID_RESPONSE' && /byte limit/.test(error.message));
+    assert.equal(cancelled, true, phase);
+  }
+});
+
+test('timeout and caller cancellation during body reading release the service lock', async () => {
+  let stalled = true;
+  const fetcher: typeof fetch = async (_url, options) => {
+    if (!options?.body) return tags();
+    if (!stalled) return answer();
+    return new Response(new ReadableStream<Uint8Array>({ pull() { return new Promise<void>(() => {}); } }));
+  };
+  const timed = new EducationalChatService(new LocalOllamaProvider(fetcher, 10));
+  await assert.rejects(timed.chat({ message: 'Synthetic question' }),
+    (error: EducationError) => error.code === 'TIMEOUT');
+  stalled = false;
+  assert.equal((await timed.chat({ message: 'After body timeout' })).model, 'qwen3.5:4b');
+  stalled = true;
+  const cancelled = new EducationalChatService(new LocalOllamaProvider(fetcher));
+  const controller = new AbortController();
+  const pending = cancelled.chat({ message: 'Synthetic question' }, controller.signal);
+  setTimeout(() => controller.abort(), 5);
+  await assert.rejects(pending, (error: EducationError) => error.code === 'CANCELLED');
+  stalled = false;
+  assert.equal((await cancelled.chat({ message: 'After body cancellation' })).model, 'qwen3.5:4b');
+});
+
+test('unsuccessful discovery and inference bodies are cancelled before a later request', async () => {
+  for (const phase of ['tags', 'chat', 'chat404'] as const) {
+    let fail = true;
+    let cancellations = 0;
+    const fetcher: typeof fetch = async (_url, options) => {
+      if (fail && (phase === 'tags' || options?.body)) {
+        const status = phase === 'tags' ? 503 : phase === 'chat404' ? 404 : 500;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new Uint8Array([123])); },
+          cancel() { cancellations++; },
+        }), { status });
+      }
+      return options?.body ? answer() : tags();
+    };
+    const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+    const expected = phase === 'tags' ? 'OLLAMA_UNAVAILABLE' : phase === 'chat404' ? 'MODEL_UNAVAILABLE' : 'OLLAMA_ERROR';
+    await assert.rejects(service.chat({ message: 'Synthetic question' }),
+      (error: EducationError) => error.code === expected);
+    assert.equal(cancellations, 1, phase);
+    fail = false;
+    assert.equal((await service.chat({ message: 'After HTTP error' })).model, 'qwen3.5:4b');
+  }
+});
+
+test('response cancellation failure preserves the original HTTP error and lock recovery', async () => {
+  let fail = true;
+  const fetcher: typeof fetch = async (_url, options) => {
+    if (!options?.body) return tags();
+    if (!fail) return answer();
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array([123])); },
+      cancel() { throw new Error('cleanup failed'); },
+    }), { status: 500 });
+  };
+  const service = new EducationalChatService(new LocalOllamaProvider(fetcher));
+  await assert.rejects(service.chat({ message: 'Synthetic question' }),
+    (error: EducationError) => error.code === 'OLLAMA_ERROR');
+  fail = false;
+  assert.equal((await service.chat({ message: 'After cleanup failure' })).model, 'qwen3.5:4b');
+});
+
+test('empty streamed chunks do not prevent bounded JSON reading', async () => {
+  const fetcher: typeof fetch = async (_url, options) => {
+    const bytes = new TextEncoder().encode(options?.body
+      ? JSON.stringify({ model: 'qwen3.5:4b', done: true, message: { role: 'assistant', content: 'Synthetic explanation.' } })
+      : JSON.stringify({ models: [{ name: 'qwen3.5:4b' }] }));
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 1_000; i++) controller.enqueue(new Uint8Array(0));
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }));
+  };
+  const result = await new EducationalChatService(new LocalOllamaProvider(fetcher)).chat({ message: 'Synthetic question' });
+  assert.equal(result.explanation, 'Synthetic explanation.');
+});

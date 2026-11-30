@@ -1,6 +1,6 @@
 import type {
   ActivityId, AssetId, ChapterId, ConceptId, Language, LearningSession,
-  ObjectiveId, ReferenceId, TeachingIntent, TeachingResponse, TopicId, TurnId,
+  ObjectiveId, QuestionId, ReferenceId, TeachingIntent, TeachingResponse, TopicId, TurnId,
   VerifiedCurriculumReference,
 } from '../../shared/education/contracts.v1';
 
@@ -35,6 +35,15 @@ export interface TeachingCandidate<Id extends string> {
   approved: boolean;
 }
 
+export interface TeachingQuestionCandidate {
+  questionId: QuestionId;
+  topicId: TopicId;
+  objectiveId: ObjectiveId;
+  prompt: string;
+  /** Backend curriculum service has approved this exact question wording. */
+  approved: boolean;
+}
+
 export interface TeachingContext {
   session: LearningSession;
   turnId: TurnId;
@@ -47,6 +56,7 @@ export interface TeachingContext {
   verifiedRefs: VerifiedCurriculumReference[];
   assetCandidates: TeachingCandidate<AssetId>[];
   activityCandidates: TeachingCandidate<ActivityId>[];
+  questionCandidates?: TeachingQuestionCandidate[];
   learning: {
     lastAnswer: 'correct' | 'incorrect' | 'unknown';
     hintsUsed: number;
@@ -62,13 +72,13 @@ export interface ModelDraft {
   explanation: string;
   responseLanguage: Language;
   hintText?: string;
-  followUpPrompt?: string;
+  questionCandidateIndex?: number;
   assetCandidateIndex?: number;
   activityCandidateIndex?: number;
 }
 
 export interface TeachingModel {
-  generate(systemInstruction: string, userPayload: string, signal?: AbortSignal): Promise<string>;
+  generate(systemInstruction: string, userPayload: string, signal?: AbortSignal, schema?: Record<string, unknown>): Promise<string>;
 }
 
 export interface StrategyDecision { strategy: TeachingStrategy; intent: TeachingIntent; hintLevel?: 1 | 2 | 3 }

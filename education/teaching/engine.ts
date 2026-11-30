@@ -3,7 +3,7 @@ import { LocalTeachingModel } from './localModel';
 import { buildPrompt } from './prompts';
 import { obviousPromptInjection, obviousUnsafeOrOverride, safeFallback } from './policy';
 import { selectStrategy } from './strategies';
-import { approvedCandidates, checkDeliveredLanguage, parseModelDraft, validateTeachingContext } from './validate';
+import { approvedCandidates, approvedQuestions, checkDeliveredLanguage, parseModelDraft, validateTeachingContext } from './validate';
 import type { StrategyDecision, TeachingContext, TeachingModel, TeachingRequest } from './types';
 
 function fallback(context: TeachingContext, kind: 'unsafe' | 'off_topic' | 'unavailable' | 'uncertain' | 'assessment',
@@ -42,17 +42,16 @@ export class TeachingEngine {
     if (evidence.length === 0) return fallback(context, 'unavailable');
     const assetCandidates = approvedCandidates(context.assetCandidates, request);
     const activityCandidates = approvedCandidates(context.activityCandidates, request);
-    const boundedContext = { ...context, assetCandidates, activityCandidates };
-    const { systemInstruction, userPayload } = buildPrompt(boundedContext, request, decision, evidence);
+    const questionCandidates = approvedQuestions(context.questionCandidates, request);
+    const boundedContext = { ...context, assetCandidates, activityCandidates, questionCandidates };
+    const { systemInstruction, userPayload, schema } = buildPrompt(boundedContext, request, decision, evidence);
     try {
-      const raw = await this.model.generate(systemInstruction, userPayload, signal);
-      const draft = parseModelDraft(raw, assetCandidates.length, activityCandidates.length);
-      if (draft.hintText && decision.strategy !== 'progressive_hint') throw new Error('Unexpected hint.');
-      if (decision.strategy === 'progressive_hint' && !draft.hintText) throw new Error('Missing hint.');
-      if (draft.followUpPrompt && !['check_understanding', 'follow_up'].includes(decision.strategy)) throw new Error('Unexpected follow-up.');
-      const wording = [draft.explanation, draft.hintText, draft.followUpPrompt].filter(Boolean).join(' ');
+      const raw = await this.model.generate(systemInstruction, userPayload, signal, schema);
+      const draft = parseModelDraft(raw, decision, assetCandidates.length, activityCandidates.length, questionCandidates.length);
+      const wording = [draft.explanation, draft.hintText].filter(Boolean).join(' ');
       const responseLanguage = checkDeliveredLanguage(wording, draft.responseLanguage);
       if (!responseLanguage) return fallback(context, 'uncertain');
+      if (responseLanguage !== context.requestedLanguage) return fallback(context, 'uncertain');
       const verifiedRefs: VerifiedCurriculumReference[] = context.contentAvailability === 'verified'
         ? context.verifiedRefs.filter((ref) => evidence.some((item) => item.reviewStatus === 'verified' && item.referenceId === ref.referenceId))
         : [];
@@ -64,7 +63,10 @@ export class TeachingEngine {
         intent: decision.intent, state: context.contentAvailability === 'verified' ? 'ready' : 'uncertain',
         explanation: draft.explanation.trim(), explanationReview: 'unreviewed_ai',
         ...(decision.hintLevel && draft.hintText ? { hint: { level: decision.hintLevel, text: draft.hintText.trim() } } : {}),
-        ...(draft.followUpPrompt ? { followUp: { prompt: draft.followUpPrompt.trim() } } : {}),
+        ...(draft.questionCandidateIndex !== undefined ? { followUp: {
+          questionId: questionCandidates[draft.questionCandidateIndex].questionId,
+          prompt: questionCandidates[draft.questionCandidateIndex].prompt,
+        } } : {}),
         ...(draft.assetCandidateIndex !== undefined ? { recommendedAssetId: assetCandidates[draft.assetCandidateIndex].id } : {}),
         ...(draft.activityCandidateIndex !== undefined ? { recommendedActivityId: activityCandidates[draft.activityCandidateIndex].id } : {}),
         verifiedRefs,

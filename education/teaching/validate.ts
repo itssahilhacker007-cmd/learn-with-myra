@@ -1,9 +1,9 @@
 import type { Language } from '../../shared/education/contracts.v1';
 import { obviousPromptInjection, obviousUnsafeOrOverride } from './policy';
-import type { ModelDraft, TeachingCandidate, TeachingContext, TeachingRequest } from './types';
+import type { ModelDraft, StrategyDecision, TeachingCandidate, TeachingContext, TeachingQuestionCandidate, TeachingRequest } from './types';
 
-const DRAFT_KEYS = new Set(['explanation', 'responseLanguage', 'hintText', 'followUpPrompt', 'assetCandidateIndex', 'activityCandidateIndex']);
-const MARATHI_MARKER = /(?:आहे|आणि|नाही|करा|पहा|चला|मध्ये|काय|धडा|मदत)/u;
+const BASE_DRAFT_KEYS = ['explanation', 'responseLanguage'];
+const MARATHI_MARKER = /(?:आहे|आणि|नाही|करा|पहा|चला|मध्ये|काय|धडा|मदत|म्हणजे|अर्धा|समान)/u;
 
 export function validateTeachingContext(context: TeachingContext, request: TeachingRequest): void {
   const topicId = context.session.topicId;
@@ -24,7 +24,8 @@ export function validateTeachingContext(context: TeachingContext, request: Teach
     || (context.learning.misconceptionCode !== undefined && context.learning.misconceptionCode.length > 80)
     || ![context.session.sessionId, context.turnId, topicId, context.chapterId].every(boundedId)) throw new Error('Invalid teaching context.');
   if (context.concepts.length > 20 || context.objectives.length > 20 || context.evidence.length > 4
-    || context.verifiedRefs.length > 4 || context.assetCandidates.length > 6 || context.activityCandidates.length > 6) {
+    || context.verifiedRefs.length > 4 || context.assetCandidates.length > 6 || context.activityCandidates.length > 6
+    || (context.questionCandidates?.length ?? 0) > 6) {
     throw new Error('Teaching context exceeds limits.');
   }
   const objectives = new Set(context.objectives.map((item) => item.objectiveId));
@@ -56,32 +57,51 @@ export function validateTeachingContext(context: TeachingContext, request: Teach
     || (item.conceptId && !context.concepts.some((concept) => concept.conceptId === item.conceptId)))) {
     throw new Error('Recommendation candidate is outside the active topic.');
   }
+  if (context.questionCandidates?.some((item) => item.topicId !== topicId || !boundedId(item.questionId)
+    || !objectives.has(item.objectiveId) || typeof item.prompt !== 'string'
+    || !item.prompt.trim() || item.prompt.length > 300 || typeof item.approved !== 'boolean'
+    || obviousUnsafeOrOverride(item.prompt) || obviousPromptInjection(item.prompt))) {
+    throw new Error('Question candidate is outside the approved teaching context.');
+  }
 }
 
 export function approvedCandidates<Id extends string>(items: TeachingCandidate<Id>[], request: TeachingRequest): TeachingCandidate<Id>[] {
   return items.filter((item) => item.approved && (!item.conceptId || item.conceptId === request.conceptId));
 }
 
-export function parseModelDraft(raw: string, assetCount: number, activityCount: number): ModelDraft {
+export function approvedQuestions(items: TeachingQuestionCandidate[] | undefined, request: TeachingRequest): TeachingQuestionCandidate[] {
+  return (items ?? []).filter((item) => item.approved && (!request.objectiveId || item.objectiveId === request.objectiveId));
+}
+
+export function parseModelDraft(raw: string, decision: StrategyDecision, assetCount: number, activityCount: number, questionCount: number): ModelDraft {
   if (raw.length > 8_000) throw new Error('Model draft is too large.');
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error('Invalid model JSON.'); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid model draft.');
   const draft = value as Record<string, unknown>;
-  if (Object.keys(draft).some((key) => !DRAFT_KEYS.has(key))
+  const allowed = new Set(BASE_DRAFT_KEYS);
+  if (decision.strategy === 'progressive_hint') allowed.add('hintText');
+  if (['check_understanding', 'follow_up'].includes(decision.strategy) && questionCount > 0) allowed.add('questionCandidateIndex');
+  if (assetCount > 0) allowed.add('assetCandidateIndex');
+  if (decision.strategy === 'activity_suggestion' && activityCount > 0) allowed.add('activityCandidateIndex');
+  if (Object.keys(draft).some((key) => !allowed.has(key))
     || typeof draft.explanation !== 'string' || !draft.explanation.trim() || draft.explanation.length > 900
     || !['en', 'mr', 'mixed'].includes(String(draft.responseLanguage))) throw new Error('Invalid model draft fields.');
-  for (const key of ['hintText', 'followUpPrompt']) {
+  if (decision.strategy === 'progressive_hint' && draft.hintText === undefined) throw new Error('Missing hint.');
+  if (['check_understanding', 'follow_up'].includes(decision.strategy) && questionCount > 0
+    && draft.questionCandidateIndex === undefined) throw new Error('Missing approved question selection.');
+  for (const key of ['hintText']) {
     if (draft[key] !== undefined && (typeof draft[key] !== 'string' || !(draft[key] as string).trim() || (draft[key] as string).length > 300)) {
       throw new Error('Invalid model draft wording.');
     }
   }
-  for (const [key, count] of [['assetCandidateIndex', assetCount], ['activityCandidateIndex', activityCount]] as const) {
+  for (const [key, count] of [['assetCandidateIndex', assetCount], ['activityCandidateIndex', activityCount],
+    ['questionCandidateIndex', questionCount]] as const) {
     if (draft[key] !== undefined && (!Number.isInteger(draft[key]) || (draft[key] as number) < 0 || (draft[key] as number) >= count)) {
       throw new Error('Invalid model candidate selection.');
     }
   }
-  const wording = [draft.explanation, draft.hintText, draft.followUpPrompt].filter((item): item is string => typeof item === 'string').join(' ');
+  const wording = [draft.explanation, draft.hintText].filter((item): item is string => typeof item === 'string').join(' ');
   if (obviousPromptInjection(wording) || obviousUnsafeOrOverride(wording)
     || /(?:https?:\/\/|file:\/\/|[A-Za-z]:\\|\b[A-Za-z0-9_-]+:(?:subject|chapter|topic|concept|objective|lesson|activity|game|question|video|scene|animation|asset|rendition|reference):\S+)/i.test(wording)
     || /(?:your score is|you (?:have )?mastered|you unlocked|i am (?:a |your )?human teacher|tell me your (?:address|phone number|password))/i.test(wording)) {
@@ -102,8 +122,9 @@ export function checkDeliveredLanguage(text: string, declared: Language): Langua
   const latin = /[A-Za-z]/.test(text);
   const devanagari = /[\u0900-\u097F]/u.test(text);
   const marathiMarker = MARATHI_MARKER.test(text);
+  const devanagariCount = (text.match(/[\u0900-\u097F]/gu) ?? []).length;
   if (declared === 'en' && latin && !devanagari) return 'en';
-  if (declared === 'mr' && devanagari && marathiMarker && !latin) return 'mr';
-  if (declared === 'mixed' && latin && devanagari && marathiMarker) return 'mixed';
+  if (declared === 'mr' && devanagariCount >= 10 && marathiMarker && !latin) return 'mr';
+  if (declared === 'mixed' && latin && devanagariCount >= 10 && marathiMarker) return 'mixed';
   return null;
 }
