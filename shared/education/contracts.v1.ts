@@ -53,6 +53,7 @@ export type CurriculumReference = {
   | { verificationStatus: 'verified'; reviewedAt: string; reviewedByRole: 'curriculum_reviewer' }
   | { verificationStatus: 'synthetic'; reviewedAt?: never; reviewedByRole?: never }
 );
+export type VerifiedCurriculumReference = Extract<CurriculumReference, { verificationStatus: 'verified' }>;
 export interface GetCatalogRequest { language?: Language }
 export interface GetCatalogResponse { subjects: SubjectSummary[] }
 export interface GetChapterRequest { chapterId: ChapterId }
@@ -88,7 +89,7 @@ export interface TeachingResponse {
   recommendedAssetId?: AssetId | null;
   recommendedActivityId?: ActivityId | null;
   /** Real responses may include only references verified by the curriculum reviewer. */
-  verifiedRefs: CurriculumReference[];
+  verifiedRefs: VerifiedCurriculumReference[];
 }
 export interface PostMessageRequest { message: string; clientRequestId: ClientRequestId }
 export type PostMessageResponse = TeachingResponse;
