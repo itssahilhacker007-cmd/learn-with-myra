@@ -7,7 +7,49 @@ const ALLOWED_MODELS = new Set([DEFAULT_MODEL, 'qwen3.5:9b']);
 const TEACHER_INSTRUCTION = 'You are a patient teacher helping a Standard 5 learner. Explain clearly, use age-appropriate examples, and say when you are unsure. Reply in the language requested by the learner.';
 
 /** Trusted backend options only. The internal HTTP prototype cannot set these. */
-export type LocalGenerationOptions = { systemInstruction?: string; maxOutputTokens?: number };
+export type LocalGenerationOptions = { systemInstruction?: string; maxOutputTokens?: number; format?: Record<string, unknown> };
+
+// Tags are small; a bounded 512-token chat reply needs far less than 256 KiB.
+const MAX_TAGS_BODY_BYTES = 64 * 1024;
+const MAX_CHAT_BODY_BYTES = 256 * 1024;
+
+async function readBoundedJson(response: globalThis.Response, maxBytes: number, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) throw new EducationError('INVALID_RESPONSE', 'The local model returned an empty body.', 502);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let abortReading!: () => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abortReading = () => {
+      void reader.cancel().catch(() => {});
+      reject(new DOMException('Body reading was aborted.', 'AbortError'));
+    };
+  });
+  signal.addEventListener('abort', abortReading, { once: true });
+  try {
+    if (signal.aborted) abortReading();
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new EducationError('INVALID_RESPONSE', 'The local model response exceeded the byte limit.', 502);
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    let decoded: string;
+    try { decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch { throw new EducationError('INVALID_RESPONSE', 'The local model returned invalid response bytes.', 502); }
+    return JSON.parse(decoded) as unknown;
+  } finally {
+    signal.removeEventListener('abort', abortReading);
+    reader.releaseLock();
+  }
+}
 
 export type EducationalMessage = { role: 'user' | 'assistant'; content: string };
 export type EducationalInput = { message: string; history?: EducationalMessage[]; model?: string };
@@ -38,7 +80,7 @@ export class LocalOllamaProvider implements EducationalProvider {
     try {
       const listed = await this.fetcher(`${OLLAMA_ORIGIN}/api/tags`, { signal, redirect: 'error' });
       if (!listed.ok) throw new EducationError('OLLAMA_UNAVAILABLE', 'The local model service is unavailable.', 503);
-      const catalogue = await listed.json() as { models?: Array<{ name?: string }> };
+      const catalogue = await readBoundedJson(listed, MAX_TAGS_BODY_BYTES, signal) as { models?: Array<{ name?: string }> };
       if (!Array.isArray(catalogue.models)) throw new EducationError('INVALID_RESPONSE', 'The local model list was invalid.', 502);
       if (!catalogue.models.some((item) => item?.name === model)) {
         throw new EducationError('MODEL_UNAVAILABLE', `The selected local model (${model}) is not installed.`, 503);
@@ -47,13 +89,14 @@ export class LocalOllamaProvider implements EducationalProvider {
       const response = await this.fetcher(`${OLLAMA_ORIGIN}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: options?.systemInstruction ?? TEACHER_INSTRUCTION }, ...messages], stream: false, think: false, options: { num_predict: Math.max(1, Math.min(512, options?.maxOutputTokens ?? 256)) } }),
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: options?.systemInstruction ?? TEACHER_INSTRUCTION }, ...messages], stream: false, think: false,
+          ...(options?.format ? { format: options.format } : {}), options: { num_predict: Math.max(1, Math.min(512, options?.maxOutputTokens ?? 256)) } }),
         signal,
         redirect: 'error',
       });
       if (response.status === 404) throw new EducationError('MODEL_UNAVAILABLE', `The selected local model (${model}) is not installed.`, 503);
       if (!response.ok) throw new EducationError('OLLAMA_ERROR', `The local model returned HTTP ${response.status}.`, 502);
-      const data = await response.json() as {
+      const data = await readBoundedJson(response, MAX_CHAT_BODY_BYTES, signal) as {
         model?: string; done?: boolean; message?: { role?: string; content?: string; tool_calls?: unknown[] };
         prompt_eval_count?: number; eval_count?: number; eval_duration?: number;
       };

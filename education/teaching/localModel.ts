@@ -13,7 +13,7 @@ export class LocalTeachingModel implements TeachingModel {
     this.model = options.comparisonModel === true ? 'qwen3.5:9b' : 'qwen3.5:4b';
   }
 
-  async generate(systemInstruction: string, userPayload: string, signal?: AbortSignal): Promise<string> {
+  async generate(systemInstruction: string, userPayload: string, signal?: AbortSignal, schema?: Record<string, unknown>): Promise<string> {
     if (!systemInstruction || systemInstruction.length > 6_000 || !userPayload || userPayload.length > 10_000) {
       throw new EducationError('INVALID_REQUEST', 'The teaching context is too large.', 400);
     }
@@ -21,7 +21,7 @@ export class LocalTeachingModel implements TeachingModel {
     teachingInferenceBusy = true;
     try {
       const result = await this.provider.generate(this.model, [{ role: 'user', content: userPayload }], signal,
-        { systemInstruction, maxOutputTokens: 512 });
+        { systemInstruction, maxOutputTokens: 512, format: schema });
       return result.explanation;
     } finally {
       teachingInferenceBusy = false;

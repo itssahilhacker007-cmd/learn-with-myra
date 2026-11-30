@@ -47,15 +47,19 @@ test('all ten internal strategies map to backend-owned contract intents', async 
     { purpose: 'example', strategy: 'everyday_example' },
     { purpose: 'steps', strategy: 'step_breakdown' },
     { purpose: 'hint', strategy: 'progressive_hint', extra: { hintText: 'Look at one part first.' } },
-    { purpose: 'check', strategy: 'check_understanding', extra: { followUpPrompt: 'How many parts make the whole?' } },
+    { purpose: 'check', strategy: 'check_understanding', extra: { questionCandidateIndex: 0 } },
     { purpose: 'explain', strategy: 'misconception_correction', incorrect: true },
     { purpose: 'review', strategy: 'review' },
-    { purpose: 'follow_up', strategy: 'follow_up', extra: { followUpPrompt: 'What comes next?' } },
+    { purpose: 'follow_up', strategy: 'follow_up', extra: { questionCandidateIndex: 0 } },
     { purpose: 'activity', strategy: 'activity_suggestion' },
   ];
   for (const item of cases) {
     const current = context();
     if (item.incorrect) { current.learning.lastAnswer = 'incorrect'; current.learning.misconceptionCode = 'demo-part-order'; }
+    if (['check_understanding', 'follow_up'].includes(item.strategy)) current.questionCandidates = [{
+      questionId: 'demo:question:approved', topicId: current.session.topicId,
+      objectiveId: current.objectives[0].objectiveId, prompt: 'How many parts make the whole?', approved: true,
+    }];
     const calls = { count: 0, system: '', payload: '' };
     const response = await new TeachingEngine(model(draft(item.extra), calls)).teach(current, request(item.purpose));
     assert.equal(calls.count, 1, item.strategy);
@@ -72,6 +76,67 @@ test('all ten internal strategies map to backend-owned contract intents', async 
   }
 });
 
+test('strategy schemas match required fields and prohibit unrelated optional fields', async () => {
+  const cases = [
+    { purpose: 'introduce' as const, extra: {}, expected: ['explanation', 'responseLanguage'] },
+    { purpose: 'hint' as const, extra: { hintText: 'Look at one equal part.' }, expected: ['explanation', 'responseLanguage', 'hintText'] },
+  ];
+  for (const item of cases) {
+    let schema: Record<string, unknown> | undefined;
+    const capture: TeachingModel = { async generate(_system, _payload, _signal, format) { schema = format; return draft(item.extra); } };
+    const output = await new TeachingEngine(capture).teach(context(), request(item.purpose));
+    assert.equal(output.explanationReview, 'unreviewed_ai');
+    assert.deepEqual(Object.keys(schema?.properties as object), item.expected);
+    assert.deepEqual(schema?.required, item.expected);
+    assert.equal(schema?.additionalProperties, false);
+  }
+  const current = context(); current.questionCandidates = [{ questionId: 'demo:question:approved',
+    topicId: current.session.topicId, objectiveId: current.objectives[0].objectiveId,
+    prompt: 'How many equal parts?', approved: true }];
+  let schema: Record<string, unknown> | undefined;
+  const capture: TeachingModel = { async generate(_system, _payload, _signal, format) {
+    schema = format; return draft({ questionCandidateIndex: 0 });
+  } };
+  const output = await new TeachingEngine(capture).teach(current, request('check'));
+  assert.equal(output.followUp?.questionId, 'demo:question:approved');
+  assert.equal(output.followUp?.prompt, 'How many equal parts?');
+  assert.deepEqual(schema?.required, ['explanation', 'responseLanguage', 'questionCandidateIndex']);
+});
+
+test('unexpected hints, invented follow-ups, wrong names and unavailable indices fail closed', async () => {
+  const invalid = [
+    draft({ hintText: 'Unrequested clue.' }), draft({ followUpPrompt: 'Unsupported question?' }),
+    draft({ optionalHintText: 'Wrong field.' }), draft({ assetCandidateIndex: null }),
+    draft({ activityCandidateIndex: 0 }), draft({ questionCandidateIndex: 0 }),
+  ];
+  for (const raw of invalid) {
+    const output = await new TeachingEngine(model(raw)).teach(context(), request());
+    assert.equal(output.explanationReview, 'system_fallback');
+    assert.notEqual(output.explanation, raw);
+  }
+});
+
+test('only backend-approved in-scope question wording may enter a follow-up', async () => {
+  const current = context();
+  current.questionCandidates = [
+    { questionId: 'demo:question:rejected', topicId: current.session.topicId,
+      objectiveId: current.objectives[0].objectiveId, prompt: 'Unapproved question?', approved: false },
+    { questionId: 'demo:question:approved', topicId: current.session.topicId,
+      objectiveId: current.objectives[0].objectiveId, prompt: 'How many equal parts make one whole?', approved: true },
+  ];
+  const accepted = await new TeachingEngine(model(draft({ questionCandidateIndex: 0 }))).teach(current, request('check'));
+  assert.equal(accepted.followUp?.questionId, 'demo:question:approved');
+  assert.equal(accepted.followUp?.prompt, 'How many equal parts make one whole?');
+  const rejected = await new TeachingEngine(model(draft({ questionCandidateIndex: 1 }))).teach(current, request('check'));
+  assert.equal(rejected.explanationReview, 'system_fallback');
+  const unsupported = await new TeachingEngine(model(draft({ followUpPrompt: 'What about eighths?' }))).teach(current, request('check'));
+  assert.equal(unsupported.explanationReview, 'system_fallback');
+  const noQuestions = context();
+  const omitted = await new TeachingEngine(model(draft())).teach(noQuestions, request('check'));
+  assert.equal(omitted.explanationReview, 'unreviewed_ai');
+  assert.equal(omitted.followUp, undefined);
+});
+
 test('hint levels cap at three; correct evidence selects reinforcement', async () => {
   for (const [used, level] of [[0, 1], [1, 2], [2, 3], [3, 3]]) {
     const current = context(); current.learning.hintsUsed = used;
@@ -80,9 +145,12 @@ test('hint levels cap at three; correct evidence selects reinforcement', async (
   }
   const current = context(); current.learning.lastAnswer = 'correct';
   const calls = { count: 0, system: '' };
-  const output = await new TeachingEngine(model(draft({ followUpPrompt: 'What can you try next?' }), calls)).teach(current, request('explain'));
+  current.questionCandidates = [{ questionId: 'demo:question:approved', topicId: current.session.topicId,
+    objectiveId: current.objectives[0].objectiveId, prompt: 'How many parts make the whole?', approved: true }];
+  const output = await new TeachingEngine(model(draft({ questionCandidateIndex: 0 }), calls)).teach(current, request('explain'));
   assert.match(calls.system, /follow_up/);
   assert.equal(output.intent, 'check');
+  assert.equal(output.followUp?.prompt, 'How many parts make the whole?');
 });
 
 test('protected assessment gives only backend wording and never calls the model', async () => {
@@ -215,7 +283,8 @@ test('local adapter reuses fixed Ollama transport and backend model selection', 
       : Response.json({ models: [{ name: 'qwen3.5:4b' }] });
   };
   const adapter = new LocalTeachingModel(new LocalOllamaProvider(fetcher));
-  assert.equal(await adapter.generate('Trusted teacher policy', 'Synthetic student data'), draft());
+  const schema = { type: 'object', required: ['explanation', 'responseLanguage'], additionalProperties: false };
+  assert.equal(await adapter.generate('Trusted teacher policy', 'Synthetic student data', undefined, schema), draft());
   assert.deepEqual(calls.map((call) => call.url), ['http://127.0.0.1:11434/api/tags', 'http://127.0.0.1:11434/api/chat']);
   assert.ok(calls.every((call) => call.init?.redirect === 'error'));
   const body = JSON.parse(String(calls[1].init?.body));
@@ -223,6 +292,7 @@ test('local adapter reuses fixed Ollama transport and backend model selection', 
   assert.equal(body.messages[0].role, 'system');
   assert.equal(body.messages[0].content, 'Trusted teacher policy');
   assert.equal(body.options.num_predict, 512);
+  assert.deepEqual(body.format, schema);
   assert.equal(body.tools, undefined);
 });
 
