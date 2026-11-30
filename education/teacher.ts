@@ -13,6 +13,11 @@ export type LocalGenerationOptions = { systemInstruction?: string; maxOutputToke
 const MAX_TAGS_BODY_BYTES = 64 * 1024;
 const MAX_CHAT_BODY_BYTES = 256 * 1024;
 
+function cancelResponseBody(response: globalThis.Response): void {
+  // Begin cleanup without waiting for a faulty stream; preserve the HTTP error.
+  try { void response.body?.cancel().catch(() => {}); } catch { /* Preserve the original error. */ }
+}
+
 async function readBoundedJson(response: globalThis.Response, maxBytes: number, signal: AbortSignal): Promise<unknown> {
   if (!response.body) throw new EducationError('INVALID_RESPONSE', 'The local model returned an empty body.', 502);
   const reader = response.body.getReader();
@@ -31,6 +36,7 @@ async function readBoundedJson(response: globalThis.Response, maxBytes: number, 
     while (true) {
       const { done, value } = await Promise.race([reader.read(), aborted]);
       if (done) break;
+      if (value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxBytes) {
         void reader.cancel().catch(() => {});
@@ -79,7 +85,10 @@ export class LocalOllamaProvider implements EducationalProvider {
     const { signal, timedOut, cancelledByCaller, cleanup } = composeSignal({ signal: callerSignal, timeoutMs: this.timeoutMs });
     try {
       const listed = await this.fetcher(`${OLLAMA_ORIGIN}/api/tags`, { signal, redirect: 'error' });
-      if (!listed.ok) throw new EducationError('OLLAMA_UNAVAILABLE', 'The local model service is unavailable.', 503);
+      if (!listed.ok) {
+        cancelResponseBody(listed);
+        throw new EducationError('OLLAMA_UNAVAILABLE', 'The local model service is unavailable.', 503);
+      }
       const catalogue = await readBoundedJson(listed, MAX_TAGS_BODY_BYTES, signal) as { models?: Array<{ name?: string }> };
       if (!Array.isArray(catalogue.models)) throw new EducationError('INVALID_RESPONSE', 'The local model list was invalid.', 502);
       if (!catalogue.models.some((item) => item?.name === model)) {
@@ -94,8 +103,14 @@ export class LocalOllamaProvider implements EducationalProvider {
         signal,
         redirect: 'error',
       });
-      if (response.status === 404) throw new EducationError('MODEL_UNAVAILABLE', `The selected local model (${model}) is not installed.`, 503);
-      if (!response.ok) throw new EducationError('OLLAMA_ERROR', `The local model returned HTTP ${response.status}.`, 502);
+      if (response.status === 404) {
+        cancelResponseBody(response);
+        throw new EducationError('MODEL_UNAVAILABLE', `The selected local model (${model}) is not installed.`, 503);
+      }
+      if (!response.ok) {
+        cancelResponseBody(response);
+        throw new EducationError('OLLAMA_ERROR', `The local model returned HTTP ${response.status}.`, 502);
+      }
       const data = await readBoundedJson(response, MAX_CHAT_BODY_BYTES, signal) as {
         model?: string; done?: boolean; message?: { role?: string; content?: string; tool_calls?: unknown[] };
         prompt_eval_count?: number; eval_count?: number; eval_duration?: number;
