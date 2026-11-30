@@ -195,3 +195,20 @@ test('topic counts and exact question wording match TeachingEngine bounds', () =
   question.text = 'Which step?'; question.objectiveIds = [];
   assert.throws(() => stagePackage(JSON.stringify(value)), /question is incompatible with teaching context/);
 });
+
+test('verified reference locations match the engine serialized length limit', () => {
+  const value = JSON.parse(fictionalReviewedForTests().bytes) as Record<string, any>;
+  const source = value.sourceCatalog[0];
+  source.location = { page: 'p'.repeat(40), section: 's'.repeat(96) };
+  assert.equal(JSON.stringify(source.location).length, 160);
+  assert.doesNotThrow(() => stagePackage(JSON.stringify(value)));
+  source.location.section += 's';
+  assert.equal(JSON.stringify(source.location).length, 161);
+  assert.throws(() => stagePackage(JSON.stringify(value)), /serialized location exceeds teaching limit of 160/);
+  source.location.section += 's'.repeat(3);
+  assert.equal(JSON.stringify(source.location).length, 164);
+  assert.throws(() => stagePackage(JSON.stringify(value)), /serialized location exceeds teaching limit of 160/);
+  source.location = { page: '"'.repeat(40), section: 's'.repeat(60) };
+  assert.equal(JSON.stringify(source.location).length, 164);
+  assert.throws(() => stagePackage(JSON.stringify(value)), /serialized location exceeds teaching limit of 160/);
+});

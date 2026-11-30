@@ -5,7 +5,7 @@ import { TeachingEngine } from '../teaching/engine';
 import type { TeachingModel, TeachingRequest } from '../teaching/types';
 import { assessKnownFacts } from './factGuard';
 import { CurriculumIndex } from './index';
-import { loadSyntheticPackage } from './ingest';
+import { loadSyntheticPackage, publishPackage, stagePackage } from './ingest';
 import { CurriculumTeachingService } from './teachingService';
 import type { BackendTeachingContext, KnowledgeRecord } from './types';
 
@@ -131,4 +131,43 @@ test('boundary-sized valid topic and approved question reach the existing engine
   assert.equal(result.response.followUp?.prompt, question.text);
   assert.equal(JSON.parse(calls.payload).conceptId, 'demo:concept:lit-side');
   assert.equal(JSON.parse(calls.payload).objectiveId, 'demo:objective:describe-light');
+});
+
+test('verified 160-character location retains exact provenance through mocked engine inference', async () => {
+  const value = JSON.parse(fixture.replaceAll('demo:', 'lab:')) as Record<string, any>;
+  value.namespace = 'lab'; value.publicationStatus = 'candidate';
+  for (const source of value.sourceCatalog) {
+    source.fictional = false;
+    source.title = 'Fictional integration review note';
+    source.rightsEvidenceId = 'fictional-test-rights';
+  }
+  value.sourceCatalog[0].location = { page: 'p'.repeat(40), section: 's'.repeat(96) };
+  const exactLocation = structuredClone(value.sourceCatalog[0].location);
+  assert.equal(JSON.stringify(exactLocation).length, 160);
+  for (const record of value.records) {
+    record.publicationStatus = 'candidate'; record.verificationStatus = 'verified';
+    record.referenceId = record.recordKey.replace(':knowledge:', ':reference:');
+    record.review = { reviewerId: 'fictional-test-reviewer', reviewedByRole: 'curriculum_reviewer',
+      reviewedAt: '2026-01-01T00:00:00Z', language: record.language };
+  }
+  const staged = stagePackage(JSON.stringify(value));
+  const approval = { packageId: value.packageId, packageDigest: staged.digest, contentVersion: value.contentVersion,
+    recordVersions: Object.fromEntries(value.records.map((record: any) => [record.recordKey, record.recordVersion])),
+    reviewer: { id: 'fictional-test-reviewer', role: 'curriculum_reviewer' as const,
+      reviewedAt: '2026-01-02T00:00:00Z' }, rightsEvidenceIds: ['fictional-test-rights'],
+    publicationId: 'fictional-test-publication' };
+  const index = new CurriculumIndex(publishPackage(staged, { lookup: () => approval }));
+  const calls = { count: 0 };
+  const service = new CurriculumTeachingService(index, new TeachingEngine(model(
+    JSON.stringify({ explanation: 'The side facing the fixed lamp is lit.', responseLanguage: 'en' }), calls)));
+  const authorized = backend(); authorized.session.topicId = 'lab:topic:lamp-globe-model';
+  authorized.subjectId = 'lab:subject:science'; authorized.chapterId = 'lab:chapter:lamp-globe';
+  const result = await service.teach({ backend: authorized, request: {
+    ...request(), conceptId: 'lab:concept:lit-side', objectiveId: 'lab:objective:describe-light',
+  } });
+  assert.equal(calls.count, 1);
+  assert.equal(result.response.state, 'ready');
+  assert.deepEqual(result.response.verifiedRefs[0].location, exactLocation);
+  assert.equal(result.response.verifiedRefs[0].source.title, value.sourceCatalog[0].title);
+  assert.equal(result.response.verifiedRefs[0].source.edition, value.sourceCatalog[0].edition);
 });

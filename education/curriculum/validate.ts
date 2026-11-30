@@ -159,6 +159,7 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
     if (location.page === undefined && location.section === undefined) fail(p, 'source needs page or section');
     if (location.page !== undefined) string(location.page, `${p}.location.page`, 40);
     if (location.section !== undefined) string(location.section, `${p}.location.section`, 100);
+    if (JSON.stringify(location).length > 160) fail(`${p}.location`, 'serialized location exceeds teaching limit of 160');
     const rightsEvidenceId = string(v.rightsEvidenceId, `${p}.rightsEvidenceId`, 160);
     if (typeof v.fictional !== 'boolean') fail(`${p}.fictional`, 'expected boolean');
     if (namespace === 'demo' && !v.fictional) fail(p, 'demo source must be fictional');
