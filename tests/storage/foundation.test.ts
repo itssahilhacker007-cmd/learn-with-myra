@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { SYNTHETIC_LEARNERS, SYNTHETIC_STORAGE_SECRET, syntheticCurriculumIndex } from '../../fixtures/education/storage.synthetic';
+import { SyntheticIdentityResolver, requireAuthorizedLearner, type AuthorizedLearnerContext } from '../../education/storage/identity';
+import { createSyntheticBinding, createSyntheticLearner, deleteAuthorizedLearner, disableLearner,
+  exportAuthorizedLearner, readAuthorizedLearner, revokeSyntheticBinding, updatePreferredLanguage } from '../../education/storage/learnerRepo';
+import { applyMigrations, STORAGE_MIGRATIONS } from '../../education/storage/migrations';
+import { applySyntheticProgressEvent, authorizeSyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
+import { createLearningSession, expireOverdueSessions, getOwnedSession, transitionSession } from '../../education/storage/sessionRepo';
+import { openStudentDatabase, type StudentDatabase } from '../../education/storage/sqlite';
+import { writeTransaction } from '../../education/storage/transaction';
+
+async function withDatabase(work: (db: StudentDatabase, dir: string) => void | Promise<void>): Promise<void> {
+  const root = await mkdtemp(path.join(tmpdir(), 'myra-storage-test-'));
+  const dir = path.join(root, 'Learn with MYRA Student');
+  await mkdir(dir);
+  let db: StudentDatabase | undefined;
+  try {
+    db = openStudentDatabase({ studentDataDir: dir });
+    await work(db, dir);
+  } finally {
+    db?.close();
+    // A test may remove only the exact temp directory it created under the OS temp root.
+    if (path.resolve(path.dirname(root)) !== path.resolve(tmpdir()) || !path.basename(root).startsWith('myra-storage-test-')) {
+      throw new Error('Unsafe synthetic fixture cleanup target.');
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function people(db: StudentDatabase) {
+  return SYNTHETIC_LEARNERS.map((fixture) => {
+    const binding = { bindingKey: fixture.bindingKey, secret: SYNTHETIC_STORAGE_SECRET };
+    const created = createSyntheticLearner(db, fixture.preferredLanguage, binding, 1_000);
+    const context = new SyntheticIdentityResolver(db, binding).resolve();
+    return { fixture, created, context };
+  });
+}
+
+function rebuildTable(db: StudentDatabase, name: string, change: (sql: string) => string): void {
+  const original = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)?.sql;
+  assert.equal(typeof original, 'string');
+  const indexes = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL")
+    .all(name).map((row) => row.sql as string);
+  const altered = change(original as string);
+  assert.notEqual(altered, original);
+  db.execTrusted(`DROP TABLE ${name}`);
+  db.execTrusted(altered);
+  for (const sql of indexes) db.execTrusted(sql);
+}
+
+test('fresh schema, migration metadata, SQLite settings and closure', async () => withDatabase((db) => {
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 1);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
+  assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+  assert.equal(db.prepare('PRAGMA synchronous').get()?.synchronous, 2);
+  for (const name of ['learners', 'access_bindings', 'learning_sessions', 'learner_revisions', 'objective_progress',
+    'question_issues', 'assessment_attempts', 'activity_runs', 'activity_completions', 'idempotency_ledger']) {
+    assert.equal(db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name=?").get(name)?.present, 1);
+  }
+  db.close();
+  assert.throws(() => db.prepare('SELECT 1'), /DATABASE_CLOSED/);
+}));
+
+test('schema ownership foreign keys reject invalid question, attempt, activity and ledger records', async () => withDatabase((db) => {
+  const [one, two] = people(db);
+  const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  assert.throws(() => db.prepare(`INSERT INTO question_issues VALUES
+    (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`).run('issue:fake', two.created.learnerId, session.sessionId,
+    'demo:question:fake', one.fixture.objectiveId, 'choice', index.digest, 'synthetic-1', 1_000, 2_000));
+  assert.throws(() => db.prepare(`INSERT INTO activity_runs VALUES
+    (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run('run:fake', two.created.learnerId, session.sessionId,
+    'demo:activity:fake', 'demo:game:fake', index.digest, 'synthetic-1', 1_000, 1_000));
+  assert.throws(() => db.prepare(`INSERT INTO assessment_attempts VALUES
+    (?, ?, ?, ?, 'choice', 1, 'synthetic', 'synthetic-1', ?, ?)`).run('attempt:fake', one.created.learnerId,
+    session.sessionId, 'issue:missing', 1_000, 0));
+  assert.throws(() => db.prepare(`INSERT INTO activity_completions VALUES
+    (?, ?, ?, 'synthetic-1', NULL, NULL, ?)`).run(one.created.learnerId, 'run:missing', 1_000, 0));
+  assert.throws(() => db.prepare(`INSERT INTO idempotency_ledger VALUES
+    (?, 'teaching_message', ?, ?, ?, 'pending', NULL, NULL, NULL, NULL, ?, ?, ?)`).run(
+    'learner:missing', session.sessionId, 'request:fake', 'a'.repeat(64), 1_000, 1_000, 2_000));
+  assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+}));
+
+test('nullable CHECK constraints reject missing terminal timestamps and half-present activity scores', async () => withDatabase((db) => {
+  const [one] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  assert.throws(() => db.prepare("UPDATE access_bindings SET state = 'revoked', revoked_at_ms = NULL WHERE binding_id = ?")
+    .run(one.created.bindingId));
+  assert.throws(() => db.prepare("UPDATE learning_sessions SET state = 'completed', ended_at_ms = NULL WHERE session_id = ?")
+    .run(session.sessionId));
+  db.prepare(`INSERT INTO activity_runs VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
+    .run('run:synthetic-null-check', one.created.learnerId, session.sessionId,
+      'demo:activity:synthetic', 'demo:game:synthetic', index.digest, 'synthetic-1', 1_000, 1_000);
+  assert.throws(() => db.prepare('INSERT INTO activity_completions VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(one.created.learnerId, 'run:synthetic-null-check', 1_500, 'synthetic-1', null, 5, 0));
+  db.prepare('INSERT INTO activity_completions VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(one.created.learnerId, 'run:synthetic-null-check', 1_500, 'synthetic-1', null, null, 0);
+  assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+}));
+
+test('migration checksum, history and future version fail closed; failed migration rolls back', async () => withDatabase((db, dir) => {
+  applyMigrations(db);
+  assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
+    { version: 2, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='should_rollback'").get(), undefined);
+  db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 1').run('0'.repeat(64));
+  db.close();
+  assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+  const raw = new DatabaseSync(path.join(dir, 'learning', 'student-learning.sqlite'));
+  raw.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 1').run(
+    createHash('sha256').update(`1\n${STORAGE_MIGRATIONS[0].sql}`).digest('hex'));
+  raw.close();
+  const reopened = openStudentDatabase({ studentDataDir: dir });
+  reopened.execTrusted('PRAGMA user_version = 99');
+  reopened.close();
+  assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /FUTURE_SCHEMA/);
+}));
+
+test('missing migration history on an existing schema is rejected without reset', async () => withDatabase((db, dir) => {
+  db.execTrusted('DROP TABLE schema_migrations');
+  db.close();
+  assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+  const raw = new DatabaseSync(path.join(dir, 'learning', 'student-learning.sqlite'));
+  try { assert.equal(raw.prepare("SELECT 1 AS present FROM sqlite_master WHERE name='learners'").get()?.present, 1); }
+  finally { raw.close(); }
+}));
+
+test('missing table is a safe schema mismatch; records survive and failed open releases the file', async () => withDatabase(async (db, dir) => {
+  const [one] = people(db);
+  db.execTrusted('DROP TABLE objective_progress');
+  db.close();
+  assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+  const filename = path.join(dir, 'learning', 'student-learning.sqlite');
+  const moved = `${filename}.review-check`;
+  await rename(filename, moved);
+  await rename(moved, filename);
+  const raw = new DatabaseSync(filename);
+  try {
+    assert.equal(raw.prepare('SELECT count(*) AS n FROM learners WHERE learner_id = ?')
+      .get(one.created.learnerId)?.n, 1);
+  } finally { raw.close(); }
+}));
+
+test('missing required index and unexpected trigger are safe schema mismatches', async () => {
+  for (const change of [
+    (db: StudentDatabase) => db.execTrusted('DROP INDEX objective_progress_owner_digest_idx'),
+    (db: StudentDatabase) => {
+      db.execTrusted('DROP INDEX question_issues_outstanding_idx');
+      db.execTrusted(`CREATE UNIQUE INDEX question_issues_outstanding_idx
+        ON question_issues(learner_id, session_id, question_id) WHERE state = 'answered'`);
+    },
+    (db: StudentDatabase) => db.execTrusted(`CREATE TRIGGER unauthorized_schema_object
+      AFTER INSERT ON learners BEGIN SELECT 1; END`),
+  ]) {
+    await withDatabase((db, dir) => {
+      change(db);
+      assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
+        { version: 2, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'future_test'").get(), undefined);
+      db.close();
+      assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+    });
+  }
+});
+
+test('altered column, foreign key, uniqueness, CHECK and STRICT declarations fail schema verification', async () => {
+  const variants: ReadonlyArray<{ table: string; before: string; after: string }> = [
+    { table: 'objective_progress', before: 'curriculum_content_version TEXT NOT NULL',
+      after: 'curriculum_content_version INTEGER NOT NULL' },
+    { table: 'objective_progress', before: 'learner_id TEXT NOT NULL REFERENCES learners(learner_id) ON DELETE CASCADE',
+      after: 'learner_id TEXT NOT NULL' },
+    { table: 'access_bindings', before: 'UNIQUE (issuer, principal_digest)',
+      after: 'CHECK (length(principal_digest) = 64)' },
+    { table: 'objective_progress', before: "CHECK (state IN ('not_started','in_progress','practiced','mastered'))",
+      after: 'CHECK (length(state) > 0)' },
+    { table: 'objective_progress', before: ') STRICT', after: ')' },
+  ];
+  for (const variant of variants) {
+    await withDatabase((db, dir) => {
+      rebuildTable(db, variant.table, (sql) => sql.replace(variant.before, variant.after));
+      db.close();
+      assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+    });
+  }
+});
+
+test('invalid or missing student data directory is rejected', async () => {
+  assert.throws(() => openStudentDatabase({ studentDataDir: '' }), /INVALID_DATA_DIR/);
+  assert.throws(() => openStudentDatabase({ studentDataDir: 'relative' }), /INVALID_DATA_DIR/);
+  assert.throws(() => openStudentDatabase({ studentDataDir: path.join(tmpdir(), 'MYRAA') }), /INVALID_DATA_DIR/);
+  assert.throws(() => openStudentDatabase({ studentDataDir: `${tmpdir()}${path.sep}..${path.sep}Learn with MYRA Student` }),
+    /INVALID_DATA_DIR/);
+});
+
+test('two synthetic bindings are distinct; forged, unknown, revoked and disabled identities fail', async () => withDatabase((db) => {
+  const [one, two] = people(db);
+  assert.notEqual(one.created.learnerId, two.created.learnerId);
+  assert.equal(readAuthorizedLearner(db, one.context).preferredLanguage, 'en');
+  assert.equal(readAuthorizedLearner(db, two.context).preferredLanguage, 'mr');
+  const storedDigest = db.prepare('SELECT principal_digest FROM access_bindings WHERE binding_id = ?')
+    .get(one.created.bindingId)?.principal_digest;
+  assert.equal(typeof storedDigest, 'string');
+  assert.notEqual(storedDigest, one.fixture.bindingKey);
+  assert.throws(() => requireAuthorizedLearner(db, { learnerId: one.created.learnerId,
+    bindingId: one.created.bindingId } as AuthorizedLearnerContext), /UNAUTHORIZED/);
+  assert.throws(() => new SyntheticIdentityResolver(db, { bindingKey: 'unknown', secret: SYNTHETIC_STORAGE_SECRET }).resolve(), /UNAUTHORIZED/);
+  updatePreferredLanguage(db, one.context, 'mixed', 1_100);
+  assert.equal(readAuthorizedLearner(db, one.context).preferredLanguage, 'mixed');
+  const alternate = { bindingKey: 'fictional-extra-binding', secret: SYNTHETIC_STORAGE_SECRET };
+  const bindingId = createSyntheticBinding(db, one.context, alternate, 1_200);
+  const alternateResolver = new SyntheticIdentityResolver(db, alternate);
+  const alternateContext = alternateResolver.resolve();
+  assert.equal(alternateContext.learnerId, one.created.learnerId);
+  revokeSyntheticBinding(db, one.context, bindingId, 1_300);
+  assert.throws(() => alternateResolver.resolve(), /UNAUTHORIZED/);
+  assert.throws(() => readAuthorizedLearner(db, alternateContext), /UNAUTHORIZED/);
+  disableLearner(db, one.context, 1_400);
+  assert.throws(() => readAuthorizedLearner(db, one.context), /UNAUTHORIZED/);
+  assert.throws(() => new SyntheticIdentityResolver(db, { bindingKey: one.fixture.bindingKey,
+    secret: SYNTHETIC_STORAGE_SECRET }).resolve(), /UNAUTHORIZED/);
+}));
+
+test('owned sessions persist, reject cross-owner reads and invalid transitions', async () => withDatabase((db, dir) => {
+  const [one, two] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  assert.match(session.sessionId, /^session:[0-9a-f-]{36}$/);
+  assert.equal(session.curriculumDigest, index.digest);
+  assert.equal(session.curriculumContentVersion, index.contentVersion);
+  assert.throws(() => getOwnedSession(db, two.context, session.sessionId), /NOT_FOUND/);
+  assert.throws(() => createLearningSession(db, one.context, index,
+    { ...one.fixture.session, topicId: two.fixture.session.topicId }, 1_000, 2_000), /authorized chain/);
+  assert.throws(() => createLearningSession(db, one.context, index,
+    { ...one.fixture.session, lessonId: 'demo:lesson:unapproved' }, 1_000, 2_000), /INVALID_SESSION/);
+  const approvedLesson = createLearningSession(db, one.context, index,
+    { ...one.fixture.session, lessonId: 'demo:lesson:approved' }, 1_000, 2_000,
+    (lessonId, topicId) => lessonId === 'demo:lesson:approved' && topicId === one.fixture.session.topicId);
+  assert.equal(approvedLesson.lessonId, 'demo:lesson:approved');
+  assert.throws(() => transitionSession(db, one.context, approvedLesson.sessionId, 'expired', 1_500), /SESSION_NOT_ACTIVE/);
+  db.close();
+  const reopened = openStudentDatabase({ studentDataDir: dir });
+  try {
+    const authorized = new SyntheticIdentityResolver(reopened,
+      { bindingKey: one.fixture.bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+    assert.equal(getOwnedSession(reopened, authorized, session.sessionId).state, 'active');
+    assert.equal(transitionSession(reopened, authorized, session.sessionId, 'completed', 1_500).state, 'completed');
+    assert.throws(() => transitionSession(reopened, authorized, session.sessionId, 'cancelled', 1_600), /SESSION_NOT_ACTIVE/);
+    assert.throws(() => transitionSession(reopened, authorized, session.sessionId, 'expired', 3_000), /SESSION_NOT_ACTIVE/);
+  } finally { reopened.close(); }
+}));
+
+test('overdue sessions recover as expired after reopening', async () => withDatabase((db, dir) => {
+  const [one] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 1_000);
+  db.close();
+  const reopened = openStudentDatabase({ studentDataDir: dir });
+  try {
+    assert.equal(expireOverdueSessions(reopened, 2_000), 1);
+    const authorized = new SyntheticIdentityResolver(reopened,
+      { bindingKey: one.fixture.bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+    assert.equal(getOwnedSession(reopened, authorized, session.sessionId).state, 'expired');
+    assert.throws(() => transitionSession(reopened, authorized, session.sessionId, 'completed', 2_100), /SESSION_NOT_ACTIVE/);
+  } finally { reopened.close(); }
+}));
+
+test('objective progress is owned, version-bound, persistent and monotonically revised', async () => withDatabase((db, dir) => {
+  const [one, two] = people(db); const index = syntheticCurriculumIndex();
+  const first = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 5_000);
+  const second = createLearningSession(db, two.context, index, two.fixture.session, 1_000, 5_000);
+  const event = authorizeSyntheticProgressEvent(db, one.context, { sessionId: first.sessionId,
+    subjectId: one.fixture.session.subjectId, objectiveId: one.fixture.session.objectiveId!,
+    nextState: 'in_progress', expectedRevision: 0, occurredAtMs: 1_500 });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, event), 1);
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, event), /STALE_REVISION/);
+  const later = authorizeSyntheticProgressEvent(db, one.context, { ...event,
+    nextState: 'practiced', expectedRevision: 1, occurredAtMs: 1_600 });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, later), 2);
+  assert.throws(() => applySyntheticProgressEvent(db, two.context, index,
+    event), /INVALID_EVENT/);
+  const secondEvent = authorizeSyntheticProgressEvent(db, two.context, {
+    sessionId: second.sessionId, subjectId: two.fixture.session.subjectId,
+    objectiveId: two.fixture.session.objectiveId!, nextState: 'in_progress', expectedRevision: 0, occurredAtMs: 1_500 });
+  assert.equal(applySyntheticProgressEvent(db, two.context, index, secondEvent), 1);
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index,
+    { ...event, expectedRevision: 1 } as typeof event), /INVALID_EVENT/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 1);
+  assert.equal(getOwnedProgress(db, two.context, index.digest).objectives.length, 1);
+  db.close();
+  const reopened = openStudentDatabase({ studentDataDir: dir });
+  try {
+    const authorized = new SyntheticIdentityResolver(reopened,
+      { bindingKey: one.fixture.bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+    const saved = getOwnedProgress(reopened, authorized, index.digest);
+    assert.equal(saved.revision, 2);
+    assert.equal(saved.objectives[0].state, 'practiced');
+    assert.equal(saved.objectives[0].curriculum_content_version, index.contentVersion);
+  } finally { reopened.close(); }
+}));
+
+test('selected session objective rejects a different same-topic objective without writing', async () => withDatabase((db) => {
+  const [one, two] = people(db); const index = syntheticCurriculumIndex();
+  const selected = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  const wrong = authorizeSyntheticProgressEvent(db, one.context, {
+    sessionId: selected.sessionId, subjectId: one.fixture.session.subjectId,
+    objectiveId: 'demo:objective:describe-turning', nextState: 'in_progress',
+    expectedRevision: 0, occurredAtMs: 1_500 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, wrong), /INVALID_EVENT/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 0);
+  const matching = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, objectiveId: one.fixture.session.objectiveId! });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, matching), 1);
+  const topicWide = createLearningSession(db, one.context, index,
+    { subjectId: one.fixture.session.subjectId, chapterId: one.fixture.session.chapterId,
+      topicId: one.fixture.session.topicId, requestedLanguage: 'en' }, 1_000, 2_000);
+  const otherInTopic = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, expectedRevision: 1 });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, otherInTopic), 2);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 2);
+  const crossTopic = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, objectiveId: two.fixture.session.objectiveId!, expectedRevision: 2 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, crossTopic), /outside the authorized topic/);
+  const wrongCurriculum = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, expectedRevision: 2 });
+  db.prepare('UPDATE learning_sessions SET curriculum_content_version = ? WHERE session_id = ?')
+    .run('different-version', topicWide.sessionId);
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, wrongCurriculum), /INVALID_EVENT/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 2);
+}));
+
+test('write transaction rolls back revision on failure and rejects nested or async callbacks', async () => withDatabase((db) => {
+  const [one] = people(db);
+  assert.throws(() => writeTransaction(db, () => {
+    db.prepare('UPDATE learner_revisions SET revision = 1 WHERE learner_id = ?').run(one.created.learnerId);
+    db.prepare('INSERT INTO objective_progress VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(one.created.learnerId, 'demo:objective:bad', 'demo:package:bad', '1.0.0', 'a'.repeat(64),
+        'invalid_state', 1, 1_000);
+  }));
+  assert.equal(db.prepare('SELECT revision FROM learner_revisions WHERE learner_id = ?').get(one.created.learnerId)?.revision, 0);
+  assert.throws(() => writeTransaction(db, () => writeTransaction(db, () => 1)), /NESTED_TRANSACTION/);
+  assert.throws(() => writeTransaction(db, () => Promise.resolve(1)), /ASYNC_TRANSACTION/);
+  assert.equal(db.isTransaction, false);
+}));
+
+test('progress write failure rolls back the learner revision', async () => withDatabase((db) => {
+  const [one] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  db.execTrusted(`CREATE TRIGGER reject_synthetic_progress BEFORE INSERT ON objective_progress
+    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`);
+  const event = authorizeSyntheticProgressEvent(db, one.context, {
+    sessionId: session.sessionId, subjectId: one.fixture.session.subjectId,
+    objectiveId: one.fixture.session.objectiveId!, nextState: one.fixture.progressState,
+    expectedRevision: 0, occurredAtMs: 1_500 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, event), /synthetic failure/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 0);
+}));
+
+test('safe revision overflow is rejected without a progress write', async () => withDatabase((db) => {
+  const [one] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  db.prepare('UPDATE learner_revisions SET revision = ? WHERE learner_id = ?')
+    .run(Number.MAX_SAFE_INTEGER, one.created.learnerId);
+  const event = authorizeSyntheticProgressEvent(db, one.context, {
+    sessionId: session.sessionId, subjectId: one.fixture.session.subjectId,
+    objectiveId: one.fixture.session.objectiveId!, nextState: 'in_progress',
+    expectedRevision: Number.MAX_SAFE_INTEGER, occurredAtMs: 1_500 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, event), /REVISION_OVERFLOW/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 0);
+}));
+
+test('authorized export is minimal; physical deletion cascades and invalidates identity', async () => withDatabase((db) => {
+  const [one, two] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  const event = authorizeSyntheticProgressEvent(db, one.context, {
+    sessionId: session.sessionId, subjectId: one.fixture.session.subjectId,
+    objectiveId: one.fixture.session.objectiveId!, nextState: 'in_progress', expectedRevision: 0, occurredAtMs: 1_500 });
+  applySyntheticProgressEvent(db, one.context, index, event);
+  const exported = exportAuthorizedLearner(db, one.context);
+  assert.equal(exported.sessions.length, 1);
+  assert.equal(exported.progress.length, 1);
+  assert.doesNotMatch(JSON.stringify(exported), /principal_digest|bindingKey|secret/);
+  deleteAuthorizedLearner(db, one.context);
+  assert.throws(() => exportAuthorizedLearner(db, one.context), /UNAUTHORIZED/);
+  for (const table of ['learners', 'access_bindings', 'learning_sessions', 'learner_revisions', 'objective_progress']) {
+    assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE learner_id = ?`).get(one.created.learnerId)?.n, 0);
+  }
+  assert.equal(readAuthorizedLearner(db, two.context).learnerId, two.created.learnerId);
+}));
