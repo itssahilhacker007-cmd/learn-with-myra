@@ -7,6 +7,8 @@
  */
 import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel, type Content, type GenerateContentConfig, type GenerateContentResponse } from "@google/genai";
 import { parseModelJson } from "../../../shared/jsonSchema";
+import { composeSignal } from "../../../shared/composeSignal";
+export { composeSignal } from "../../../shared/composeSignal";
 import {
   ModelError,
   type ChatMessage,
@@ -237,34 +239,5 @@ function usageOf(response: GenerateContentResponse): GenerateResponse["usage"] |
     inputTokens: meta.promptTokenCount || 0,
     outputTokens: meta.candidatesTokenCount || 0,
     reasoningTokens: meta.thoughtsTokenCount || 0,
-  };
-}
-
-/** Merge caller cancellation with a timeout while remembering which fired. */
-export function composeSignal(context: ProviderContext) {
-  const controller = new AbortController();
-  let timedOutFlag = false;
-  let callerCancelled = false;
-  const onAbort = () => {
-    callerCancelled = true;
-    controller.abort();
-  };
-  if (context.signal?.aborted) onAbort();
-  context.signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = context.timeoutMs
-    ? setTimeout(() => {
-        timedOutFlag = true;
-        controller.abort();
-      }, context.timeoutMs)
-    : null;
-  timer?.unref?.();
-  return {
-    signal: controller.signal,
-    timedOut: () => timedOutFlag,
-    cancelledByCaller: () => callerCancelled,
-    cleanup: () => {
-      if (timer) clearTimeout(timer);
-      context.signal?.removeEventListener("abort", onAbort);
-    },
   };
 }

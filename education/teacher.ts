@@ -1,10 +1,13 @@
 import type { Express, Request, Response } from 'express';
-import { composeSignal } from '../models/providers/gemini/client';
+import { composeSignal } from '../shared/composeSignal';
 
 const OLLAMA_ORIGIN = 'http://127.0.0.1:11434';
 const DEFAULT_MODEL = 'qwen3.5:4b';
 const ALLOWED_MODELS = new Set([DEFAULT_MODEL, 'qwen3.5:9b']);
 const TEACHER_INSTRUCTION = 'You are a patient teacher helping a Standard 5 learner. Explain clearly, use age-appropriate examples, and say when you are unsure. Reply in the language requested by the learner.';
+
+/** Trusted backend options only. The internal HTTP prototype cannot set these. */
+export type LocalGenerationOptions = { systemInstruction?: string; maxOutputTokens?: number };
 
 export type EducationalMessage = { role: 'user' | 'assistant'; content: string };
 export type EducationalInput = { message: string; history?: EducationalMessage[]; model?: string };
@@ -23,7 +26,7 @@ export interface EducationalProvider {
 export class LocalOllamaProvider implements EducationalProvider {
   constructor(private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 120_000) {}
 
-  async generate(model: string, messages: EducationalMessage[], callerSignal?: AbortSignal): Promise<EducationalResult> {
+  async generate(model: string, messages: EducationalMessage[], callerSignal?: AbortSignal, options?: LocalGenerationOptions): Promise<EducationalResult> {
     // Node can proxy fetch() when this opt-in is enabled. Fail closed rather than
     // allowing a local model request to travel through an environment proxy.
     if (process.env.NODE_USE_ENV_PROXY === '1' || process.env.NODE_OPTIONS?.includes('--use-env-proxy')
@@ -44,7 +47,7 @@ export class LocalOllamaProvider implements EducationalProvider {
       const response = await this.fetcher(`${OLLAMA_ORIGIN}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages: [{ role: 'system', content: TEACHER_INSTRUCTION }, ...messages], stream: false, think: false, options: { num_predict: 256 } }),
+        body: JSON.stringify({ model, messages: [{ role: 'system', content: options?.systemInstruction ?? TEACHER_INSTRUCTION }, ...messages], stream: false, think: false, options: { num_predict: Math.max(1, Math.min(512, options?.maxOutputTokens ?? 256)) } }),
         signal,
         redirect: 'error',
       });
@@ -55,7 +58,7 @@ export class LocalOllamaProvider implements EducationalProvider {
         prompt_eval_count?: number; eval_count?: number; eval_duration?: number;
       };
       if (data?.model !== model || data.done !== true || data.message?.role !== 'assistant'
-        || typeof data.message.content !== 'string' || !data.message.content.trim()
+        || typeof data.message.content !== 'string' || !data.message.content.trim() || data.message.content.length > 8_000
         || (data.message.tool_calls !== undefined && (!Array.isArray(data.message.tool_calls) || data.message.tool_calls.length > 0))) {
         throw new EducationError('INVALID_RESPONSE', 'The local model returned an invalid text response.', 502);
       }
