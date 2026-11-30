@@ -1,0 +1,76 @@
+import type { TeachingResponse, VerifiedCurriculumReference } from '../../shared/education/contracts.v1';
+import { LocalTeachingModel } from './localModel';
+import { buildPrompt } from './prompts';
+import { obviousPromptInjection, obviousUnsafeOrOverride, safeFallback } from './policy';
+import { selectStrategy } from './strategies';
+import { approvedCandidates, checkDeliveredLanguage, parseModelDraft, validateTeachingContext } from './validate';
+import type { StrategyDecision, TeachingContext, TeachingModel, TeachingRequest } from './types';
+
+function fallback(context: TeachingContext, kind: 'unsafe' | 'off_topic' | 'unavailable' | 'uncertain' | 'assessment',
+  decision?: StrategyDecision): TeachingResponse {
+  const delivered = safeFallback(context.requestedLanguage, kind);
+  return {
+    schemaVersion: 1,
+    sessionId: context.session.sessionId, turnId: context.turnId, topicId: context.session.topicId,
+    requestedLanguage: context.requestedLanguage, responseLanguage: delivered.language,
+    languageFallback: context.requestedLanguage !== delivered.language,
+    intent: kind === 'assessment' ? 'hint' : 'redirect',
+    state: kind === 'unavailable' ? 'content_unavailable' : 'uncertain',
+    explanation: delivered.text, explanationReview: 'system_fallback', verifiedRefs: [],
+    ...(kind === 'assessment' && decision?.hintLevel ? { hint: { level: decision.hintLevel, text: delivered.text } } : {}),
+  };
+}
+
+export class TeachingEngine {
+  constructor(private readonly model: TeachingModel = new LocalTeachingModel()) {}
+
+  async teach(context: TeachingContext, request: TeachingRequest, signal?: AbortSignal): Promise<TeachingResponse> {
+    validateTeachingContext(context, request);
+    if (request.scope === 'unsafe' || obviousUnsafeOrOverride(request.studentMessage)) return fallback(context, 'unsafe');
+    if (request.scope === 'off_topic') return fallback(context, 'off_topic');
+    const decision = selectStrategy(context, request);
+    if (context.assessment.protected) {
+      // The answer key and unrestricted model never enter this path.
+      return fallback(context, 'assessment', { ...decision, hintLevel: Math.min(3, context.learning.hintsUsed + 1) as 1 | 2 | 3 });
+    }
+    if (context.contentAvailability === 'unavailable' || context.evidence.length === 0) return fallback(context, 'unavailable');
+    if (context.evidence.some((item) => obviousPromptInjection(item.text))) return fallback(context, 'uncertain');
+
+    const requiredReview = context.contentAvailability === 'verified' ? 'verified' : 'synthetic';
+    const evidence = context.evidence.filter((item) => item.reviewStatus === requiredReview
+      && (!request.objectiveId || item.objectiveIds.includes(request.objectiveId))).slice(0, 4);
+    if (evidence.length === 0) return fallback(context, 'unavailable');
+    const assetCandidates = approvedCandidates(context.assetCandidates, request);
+    const activityCandidates = approvedCandidates(context.activityCandidates, request);
+    const boundedContext = { ...context, assetCandidates, activityCandidates };
+    const { systemInstruction, userPayload } = buildPrompt(boundedContext, request, decision, evidence);
+    try {
+      const raw = await this.model.generate(systemInstruction, userPayload, signal);
+      const draft = parseModelDraft(raw, assetCandidates.length, activityCandidates.length);
+      if (draft.hintText && decision.strategy !== 'progressive_hint') throw new Error('Unexpected hint.');
+      if (decision.strategy === 'progressive_hint' && !draft.hintText) throw new Error('Missing hint.');
+      if (draft.followUpPrompt && !['check_understanding', 'follow_up'].includes(decision.strategy)) throw new Error('Unexpected follow-up.');
+      const wording = [draft.explanation, draft.hintText, draft.followUpPrompt].filter(Boolean).join(' ');
+      const responseLanguage = checkDeliveredLanguage(wording, draft.responseLanguage);
+      if (!responseLanguage) return fallback(context, 'uncertain');
+      const verifiedRefs: VerifiedCurriculumReference[] = context.contentAvailability === 'verified'
+        ? context.verifiedRefs.filter((ref) => evidence.some((item) => item.reviewStatus === 'verified' && item.referenceId === ref.referenceId))
+        : [];
+      return {
+        schemaVersion: 1,
+        sessionId: context.session.sessionId, turnId: context.turnId, topicId: context.session.topicId,
+        requestedLanguage: context.requestedLanguage, responseLanguage,
+        languageFallback: context.requestedLanguage !== responseLanguage,
+        intent: decision.intent, state: context.contentAvailability === 'verified' ? 'ready' : 'uncertain',
+        explanation: draft.explanation.trim(), explanationReview: 'unreviewed_ai',
+        ...(decision.hintLevel && draft.hintText ? { hint: { level: decision.hintLevel, text: draft.hintText.trim() } } : {}),
+        ...(draft.followUpPrompt ? { followUp: { prompt: draft.followUpPrompt.trim() } } : {}),
+        ...(draft.assetCandidateIndex !== undefined ? { recommendedAssetId: assetCandidates[draft.assetCandidateIndex].id } : {}),
+        ...(draft.activityCandidateIndex !== undefined ? { recommendedActivityId: activityCandidates[draft.activityCandidateIndex].id } : {}),
+        verifiedRefs,
+      };
+    } catch {
+      return fallback(context, 'uncertain');
+    }
+  }
+}
