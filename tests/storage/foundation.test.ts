@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -42,6 +42,18 @@ function people(db: StudentDatabase) {
   });
 }
 
+function rebuildTable(db: StudentDatabase, name: string, change: (sql: string) => string): void {
+  const original = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)?.sql;
+  assert.equal(typeof original, 'string');
+  const indexes = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL")
+    .all(name).map((row) => row.sql as string);
+  const altered = change(original as string);
+  assert.notEqual(altered, original);
+  db.execTrusted(`DROP TABLE ${name}`);
+  db.execTrusted(altered);
+  for (const sql of indexes) db.execTrusted(sql);
+}
+
 test('fresh schema, migration metadata, SQLite settings and closure', async () => withDatabase((db) => {
   assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
   assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 1);
@@ -77,6 +89,23 @@ test('schema ownership foreign keys reject invalid question, attempt, activity a
   assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
 }));
 
+test('nullable CHECK constraints reject missing terminal timestamps and half-present activity scores', async () => withDatabase((db) => {
+  const [one] = people(db); const index = syntheticCurriculumIndex();
+  const session = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  assert.throws(() => db.prepare("UPDATE access_bindings SET state = 'revoked', revoked_at_ms = NULL WHERE binding_id = ?")
+    .run(one.created.bindingId));
+  assert.throws(() => db.prepare("UPDATE learning_sessions SET state = 'completed', ended_at_ms = NULL WHERE session_id = ?")
+    .run(session.sessionId));
+  db.prepare(`INSERT INTO activity_runs VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
+    .run('run:synthetic-null-check', one.created.learnerId, session.sessionId,
+      'demo:activity:synthetic', 'demo:game:synthetic', index.digest, 'synthetic-1', 1_000, 1_000);
+  assert.throws(() => db.prepare('INSERT INTO activity_completions VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(one.created.learnerId, 'run:synthetic-null-check', 1_500, 'synthetic-1', null, 5, 0));
+  db.prepare('INSERT INTO activity_completions VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(one.created.learnerId, 'run:synthetic-null-check', 1_500, 'synthetic-1', null, null, 0);
+  assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+}));
+
 test('migration checksum, history and future version fail closed; failed migration rolls back', async () => withDatabase((db, dir) => {
   applyMigrations(db);
   assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
@@ -104,6 +133,66 @@ test('missing migration history on an existing schema is rejected without reset'
   try { assert.equal(raw.prepare("SELECT 1 AS present FROM sqlite_master WHERE name='learners'").get()?.present, 1); }
   finally { raw.close(); }
 }));
+
+test('missing table is a safe schema mismatch; records survive and failed open releases the file', async () => withDatabase(async (db, dir) => {
+  const [one] = people(db);
+  db.execTrusted('DROP TABLE objective_progress');
+  db.close();
+  assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+  const filename = path.join(dir, 'learning', 'student-learning.sqlite');
+  const moved = `${filename}.review-check`;
+  await rename(filename, moved);
+  await rename(moved, filename);
+  const raw = new DatabaseSync(filename);
+  try {
+    assert.equal(raw.prepare('SELECT count(*) AS n FROM learners WHERE learner_id = ?')
+      .get(one.created.learnerId)?.n, 1);
+  } finally { raw.close(); }
+}));
+
+test('missing required index and unexpected trigger are safe schema mismatches', async () => {
+  for (const change of [
+    (db: StudentDatabase) => db.execTrusted('DROP INDEX objective_progress_owner_digest_idx'),
+    (db: StudentDatabase) => {
+      db.execTrusted('DROP INDEX question_issues_outstanding_idx');
+      db.execTrusted(`CREATE UNIQUE INDEX question_issues_outstanding_idx
+        ON question_issues(learner_id, session_id, question_id) WHERE state = 'answered'`);
+    },
+    (db: StudentDatabase) => db.execTrusted(`CREATE TRIGGER unauthorized_schema_object
+      AFTER INSERT ON learners BEGIN SELECT 1; END`),
+  ]) {
+    await withDatabase((db, dir) => {
+      change(db);
+      assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
+        { version: 2, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'future_test'").get(), undefined);
+      db.close();
+      assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+    });
+  }
+});
+
+test('altered column, foreign key, uniqueness, CHECK and STRICT declarations fail schema verification', async () => {
+  const variants: ReadonlyArray<{ table: string; before: string; after: string }> = [
+    { table: 'objective_progress', before: 'curriculum_content_version TEXT NOT NULL',
+      after: 'curriculum_content_version INTEGER NOT NULL' },
+    { table: 'objective_progress', before: 'learner_id TEXT NOT NULL REFERENCES learners(learner_id) ON DELETE CASCADE',
+      after: 'learner_id TEXT NOT NULL' },
+    { table: 'access_bindings', before: 'UNIQUE (issuer, principal_digest)',
+      after: 'CHECK (length(principal_digest) = 64)' },
+    { table: 'objective_progress', before: "CHECK (state IN ('not_started','in_progress','practiced','mastered'))",
+      after: 'CHECK (length(state) > 0)' },
+    { table: 'objective_progress', before: ') STRICT', after: ')' },
+  ];
+  for (const variant of variants) {
+    await withDatabase((db, dir) => {
+      rebuildTable(db, variant.table, (sql) => sql.replace(variant.before, variant.after));
+      db.close();
+      assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+    });
+  }
+});
 
 test('invalid or missing student data directory is rejected', async () => {
   assert.throws(() => openStudentDatabase({ studentDataDir: '' }), /INVALID_DATA_DIR/);
@@ -215,6 +304,37 @@ test('objective progress is owned, version-bound, persistent and monotonically r
     assert.equal(saved.objectives[0].state, 'practiced');
     assert.equal(saved.objectives[0].curriculum_content_version, index.contentVersion);
   } finally { reopened.close(); }
+}));
+
+test('selected session objective rejects a different same-topic objective without writing', async () => withDatabase((db) => {
+  const [one, two] = people(db); const index = syntheticCurriculumIndex();
+  const selected = createLearningSession(db, one.context, index, one.fixture.session, 1_000, 2_000);
+  const wrong = authorizeSyntheticProgressEvent(db, one.context, {
+    sessionId: selected.sessionId, subjectId: one.fixture.session.subjectId,
+    objectiveId: 'demo:objective:describe-turning', nextState: 'in_progress',
+    expectedRevision: 0, occurredAtMs: 1_500 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, wrong), /INVALID_EVENT/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 0);
+  const matching = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, objectiveId: one.fixture.session.objectiveId! });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, matching), 1);
+  const topicWide = createLearningSession(db, one.context, index,
+    { subjectId: one.fixture.session.subjectId, chapterId: one.fixture.session.chapterId,
+      topicId: one.fixture.session.topicId, requestedLanguage: 'en' }, 1_000, 2_000);
+  const otherInTopic = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, expectedRevision: 1 });
+  assert.equal(applySyntheticProgressEvent(db, one.context, index, otherInTopic), 2);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).objectives.length, 2);
+  const crossTopic = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, objectiveId: two.fixture.session.objectiveId!, expectedRevision: 2 });
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, crossTopic), /outside the authorized topic/);
+  const wrongCurriculum = authorizeSyntheticProgressEvent(db, one.context, {
+    ...wrong, sessionId: topicWide.sessionId, expectedRevision: 2 });
+  db.prepare('UPDATE learning_sessions SET curriculum_content_version = ? WHERE session_id = ?')
+    .run('different-version', topicWide.sessionId);
+  assert.throws(() => applySyntheticProgressEvent(db, one.context, index, wrongCurriculum), /INVALID_EVENT/);
+  assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 2);
 }));
 
 test('write transaction rolls back revision on failure and rejects nested or async callbacks', async () => withDatabase((db) => {

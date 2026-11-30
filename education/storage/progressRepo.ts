@@ -51,6 +51,9 @@ export function applySyntheticProgressEvent(db: StudentDatabase, context: Author
     }
     if (session.curriculumDigest !== index.digest || session.curriculumPackageId !== index.packageId
       || session.curriculumContentVersion !== index.contentVersion) throw new ProgressError('INVALID_EVENT');
+    if (session.objectiveId !== null && session.objectiveId !== event.objectiveId) {
+      throw new ProgressError('INVALID_EVENT');
+    }
     index.scope({ subjectId: event.subjectId, chapterId: session.chapterId,
       topicId: session.topicId, objectiveId: event.objectiveId });
     const row = db.prepare('SELECT revision FROM learner_revisions WHERE learner_id = ?').get(learnerId);

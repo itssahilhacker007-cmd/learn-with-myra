@@ -23,7 +23,7 @@ CREATE TABLE access_bindings (
   created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
   revoked_at_ms INTEGER,
   CHECK ((state = 'active' AND revoked_at_ms IS NULL) OR
-         (state = 'revoked' AND revoked_at_ms >= created_at_ms)),
+         (state = 'revoked' AND revoked_at_ms IS NOT NULL AND revoked_at_ms >= created_at_ms)),
   UNIQUE (issuer, principal_digest)
 ) STRICT;
 CREATE INDEX access_bindings_learner_idx ON access_bindings(learner_id, state);
@@ -44,7 +44,7 @@ CREATE TABLE learning_sessions (
   expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > started_at_ms),
   ended_at_ms INTEGER,
   CHECK ((state = 'active' AND ended_at_ms IS NULL) OR
-         (state <> 'active' AND ended_at_ms >= started_at_ms)),
+         (state <> 'active' AND ended_at_ms IS NOT NULL AND ended_at_ms >= started_at_ms)),
   UNIQUE (learner_id, session_id)
 ) STRICT;
 CREATE INDEX learning_sessions_owner_state_idx ON learning_sessions(learner_id, state, expires_at_ms);
@@ -128,7 +128,8 @@ CREATE TABLE activity_completions (
   progress_revision INTEGER NOT NULL CHECK (progress_revision >= 0),
   PRIMARY KEY (learner_id, run_id),
   CHECK ((score_earned IS NULL AND score_possible IS NULL) OR
-         (score_earned >= 0 AND score_possible >= 0 AND score_earned <= score_possible)),
+         (score_earned IS NOT NULL AND score_possible IS NOT NULL
+          AND score_earned >= 0 AND score_possible >= 0 AND score_earned <= score_possible)),
   FOREIGN KEY (learner_id, run_id) REFERENCES activity_runs(learner_id, run_id) ON DELETE CASCADE
 ) STRICT;
 
