@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { createConnection } from 'node:net';
 import { request as httpRequest } from 'node:http';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createStudentServer, type StudentServer } from './studentServer';
 
 const capability = 'a'.repeat(64);
@@ -23,6 +26,23 @@ test('authorized synthetic request works; capability is required and checked', a
   assert.deepEqual(await good.json(), { status: 'ok', fixture: 'synthetic', studentRuntime: true });
   assert.equal((await fetch(smoke())).status, 401);
   assert.equal((await fetch(smoke(), { headers: { 'x-myra-student-launch': 'b'.repeat(64) } })).status, 401);
+});
+
+test('noncanonical aliases never bypass launch access', async () => {
+  for (const alias of ['/API/EDUCATION/INTERNAL/SMOKE', '/Api/Education/Internal/Smoke',
+    '/api/education/internal/smoke/', '/api//education/internal/smoke',
+    '/api/education/internal/%73moke']) {
+    assert.equal((await fetch(`${origin}${alias}`)).status, 404, alias);
+    assert.equal((await fetch(`${origin}${alias}`, { headers: authorized })).status, 404, alias);
+  }
+});
+
+test('only explicitly listed methods reach exposed routes', async () => {
+  for (const route of ['/api/education/internal/smoke', '/', '/student.html', '/assets/example.js']) {
+    for (const method of ['HEAD', 'POST', 'PUT', 'OPTIONS']) {
+      assert.equal((await fetch(`${origin}${route}`, { method, headers: authorized })).status, 404, `${method} ${route}`);
+    }
+  }
 });
 
 test('Host and Origin must match the exact student listener', async () => {
@@ -49,6 +69,42 @@ test('companion, provider, data, static and unknown paths are unavailable', asyn
   }
   assert.equal((await fetch(smoke(), { method: 'POST', headers: authorized })).status, 404);
   assert.equal((await fetch(`${origin}/api/providers/gemini/key`, { method: 'POST', headers: authorized })).status, 404);
+});
+
+test('only canonical student static assets are served', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'myra-student-static-'));
+  const assets = path.join(directory, 'assets');
+  await mkdir(assets);
+  await writeFile(path.join(directory, 'student.html'), '<main>synthetic student</main>');
+  await writeFile(path.join(assets, 'example.js'), '/* synthetic asset */');
+  const fixture = createStudentServer({ port: 0, capability, staticDir: directory });
+  try {
+    const fixtureOrigin = await fixture.listen();
+    assert.equal((await fetch(`${fixtureOrigin}/`)).status, 200);
+    assert.equal((await fetch(`${fixtureOrigin}/student.html`)).status, 200);
+    const asset = await fetch(`${fixtureOrigin}/assets/example.js`);
+    assert.equal(asset.status, 200);
+    assert.equal(await asset.text(), '/* synthetic asset */');
+    for (const alias of ['/ASSETS/example.js', '/assets/%65xample.js', '/assets/example.js/',
+      '/user-characters/example.js']) {
+      assert.equal((await fetch(`${fixtureOrigin}${alias}`)).status, 404, alias);
+    }
+    const rawTraversalStatus = await new Promise<number>((resolve, reject) => {
+      const target = new URL(fixtureOrigin);
+      const request = httpRequest({ hostname: target.hostname, port: target.port,
+        path: '/assets/%2e%2e/student.html' }, (response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      });
+      request.on('error', reject);
+      request.end();
+    });
+    assert.equal(rawTraversalStatus, 404);
+    assert.equal((await fetch(`${fixtureOrigin}/assets/example.js`, { headers: { origin: 'http://localhost:3000' } })).status, 403);
+  } finally {
+    if (fixture.server.listening) await fixture.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('WebSocket upgrade never reaches a handler', async () => {
