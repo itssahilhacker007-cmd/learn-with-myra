@@ -1,4 +1,5 @@
 import { CURRICULUM_LIMITS, type CurriculumPackage } from './types';
+import { obviousPromptInjection, obviousUnsafeOrOverride } from '../teaching/policy';
 
 export class CurriculumValidationError extends Error {
   constructor(readonly path: string, reason: string) { super(`${path}: ${reason}`); }
@@ -107,30 +108,39 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
   });
   const objectiveIds = new Set<string>();
   const objectiveTopics = new Map<string, string>();
+  const topicObjectiveCounts = new Map<string, number>();
   array(pkg.objectives, 'package.objectives', CURRICULUM_LIMITS.objectives).forEach((raw, i) => {
     const p = `objectives[${i}]`; const v = object(raw, p, ['objectiveId', 'topicId', 'description']);
     const objectiveId = id(v.objectiveId, `${p}.objectiveId`, namespace, 'objective');
     unique(objectiveIds, objectiveId, p);
     const topicId = id(v.topicId, `${p}.topicId`, namespace, 'topic');
     if (!topicIds.has(topicId)) fail(p, 'unknown topic');
+    const objectiveCount = (topicObjectiveCounts.get(topicId) ?? 0) + 1;
+    if (objectiveCount > 20) fail(p, 'topic exceeds teaching objective limit of 20');
+    topicObjectiveCounts.set(topicId, objectiveCount);
     objectiveTopics.set(objectiveId, topicId);
     string(v.description, `${p}.description`, 300);
   });
   const conceptIds = new Set<string>();
   const conceptTopics = new Map<string, string>();
+  const topicConceptCounts = new Map<string, number>();
   array(pkg.concepts, 'package.concepts', CURRICULUM_LIMITS.concepts).forEach((raw, i) => {
     const p = `concepts[${i}]`; const v = object(raw, p, ['conceptId', 'topicId', 'label', 'objectiveIds']);
     const conceptId = id(v.conceptId, `${p}.conceptId`, namespace, 'concept');
     unique(conceptIds, conceptId, p);
     const topicId = id(v.topicId, `${p}.topicId`, namespace, 'topic');
     if (!topicIds.has(topicId)) fail(p, 'unknown topic');
+    const conceptCount = (topicConceptCounts.get(topicId) ?? 0) + 1;
+    if (conceptCount > 20) fail(p, 'topic exceeds teaching concept limit of 20');
+    topicConceptCounts.set(topicId, conceptCount);
     conceptTopics.set(conceptId, topicId);
     string(v.label, `${p}.label`);
     for (const objectiveId of idList(v.objectiveIds, `${p}.objectiveIds`, namespace, 'objective')) {
       if (objectiveTopics.get(objectiveId) !== topicId) fail(p, 'objective belongs to another topic');
     }
   });
-  const sources = new Map<string, { chapterId: string; fictional: boolean; rightsEvidenceId: string; languages: string[] }>();
+  const sources = new Map<string, { chapterId: string; fictional: boolean; rightsEvidenceId: string; languages: string[];
+    citationIdentity: string }>();
   array(pkg.sourceCatalog, 'package.sourceCatalog', CURRICULUM_LIMITS.sources).forEach((raw, i) => {
     const p = `sourceCatalog[${i}]`; const v = object(raw, p,
       ['sourceId', 'chapterId', 'title', 'edition', 'publisher', 'sourceKind', 'languages', 'location', 'rightsEvidenceId', 'fictional'],
@@ -152,10 +162,14 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
     const rightsEvidenceId = string(v.rightsEvidenceId, `${p}.rightsEvidenceId`, 160);
     if (typeof v.fictional !== 'boolean') fail(`${p}.fictional`, 'expected boolean');
     if (namespace === 'demo' && !v.fictional) fail(p, 'demo source must be fictional');
-    sources.set(sourceId, { chapterId, fictional: v.fictional, rightsEvidenceId, languages });
+    sources.set(sourceId, { chapterId, fictional: v.fictional, rightsEvidenceId, languages,
+      citationIdentity: JSON.stringify({ sourceId, title: v.title, edition: v.edition, publisher: v.publisher ?? null,
+        sourceKind: v.sourceKind, chapterId,
+        location: { page: location.page ?? null, section: location.section ?? null } }) });
   });
 
   const recordKeys = new Set<string>(); const questionIds = new Set<string>();
+  const referenceIdentities = new Map<string, string>();
   array(pkg.records, 'package.records', CURRICULUM_LIMITS.records).forEach((raw, i) => {
     const p = `records[${i}]`; const v = object(raw, p,
       ['recordKey', 'recordVersion', 'kind', 'language', 'topicId', 'conceptIds', 'objectiveIds', 'text', 'sourceId',
@@ -171,10 +185,11 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
     for (const conceptId of idList(v.conceptIds, `${p}.conceptIds`, namespace, 'concept')) {
       if (conceptTopics.get(conceptId) !== topicId) fail(p, 'concept belongs to another topic');
     }
-    for (const objectiveId of idList(v.objectiveIds, `${p}.objectiveIds`, namespace, 'objective')) {
+    const recordObjectiveIds = idList(v.objectiveIds, `${p}.objectiveIds`, namespace, 'objective');
+    for (const objectiveId of recordObjectiveIds) {
       if (objectiveTopics.get(objectiveId) !== topicId) fail(p, 'objective belongs to another topic');
     }
-    string(v.text, `${p}.text`, CURRICULUM_LIMITS.textChars);
+    string(v.text, `${p}.text`, kind === 'question' ? 300 : CURRICULUM_LIMITS.textChars);
     const sourceId = localId(v.sourceId, `${p}.sourceId`, namespace, 'source');
     const source = sources.get(sourceId);
     if (!source || source.chapterId !== topicChapters.get(topicId)) fail(p, 'source belongs to another chapter or is missing');
@@ -192,8 +207,20 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
       if (review.reviewedByRole !== 'curriculum_reviewer' || review.language !== language) fail(p, 'inconsistent review metadata');
       date(review.reviewedAt, `${p}.review.reviewedAt`);
     } else if (v.review !== undefined) fail(p, 'synthetic record cannot have review metadata');
+    if (v.referenceId !== undefined) {
+      const referenceId = v.referenceId as string;
+      const review = v.review as Record<string, unknown> | undefined;
+      const identity = JSON.stringify({ source: source.citationIdentity, verificationStatus,
+        review: review ? { reviewerId: review.reviewerId, reviewedByRole: review.reviewedByRole,
+          reviewedAt: review.reviewedAt, language: review.language } : null });
+      const prior = referenceIdentities.get(referenceId);
+      if (prior !== undefined && prior !== identity) fail(p, 'conflicting reference association');
+      referenceIdentities.set(referenceId, identity);
+    }
     if (kind === 'question') {
       unique(questionIds, id(v.questionId, `${p}.questionId`, namespace, 'question'), p);
+      if (recordObjectiveIds.length === 0 || obviousUnsafeOrOverride(v.text as string)
+        || obviousPromptInjection(v.text as string)) fail(p, 'question is incompatible with teaching context');
     } else if (v.questionId !== undefined) fail(p, 'question ID on non-question record');
     if (kind === 'hint') {
       if (![1, 2, 3].includes(v.hintLevel as number)) fail(p, 'hint level must be 1–3');

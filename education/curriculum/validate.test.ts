@@ -131,3 +131,67 @@ test('production-shaped records still require consistent review metadata before 
     reviewedAt: '2026-01-01T00:00:00Z', language: 'mr' };
   assert.throws(() => stagePackage(JSON.stringify(value)), /inconsistent review metadata/);
 });
+
+test('reused verified references require one consistent source and review association', () => {
+  const value = JSON.parse(fictionalReviewedForTests().bytes) as Record<string, any>;
+  const first = value.records.find((record: any) => record.recordKey === 'lab:knowledge:lamp-fact-en');
+  const sameSource = value.records.find((record: any) => record.recordKey === 'lab:knowledge:lamp-evidence-en');
+  sameSource.referenceId = first.referenceId;
+  sameSource.review = { language: 'en', reviewedAt: first.review.reviewedAt,
+    reviewedByRole: first.review.reviewedByRole, reviewerId: first.review.reviewerId };
+  const staged = stagePackage(JSON.stringify(value));
+  const approval = fictionalReviewedForTests().approval(staged.digest);
+  const index = new CurriculumIndex(publishPackage(staged, { lookup: () => approval }));
+  const result = retrieveCurriculum(index, {
+    subjectId: 'lab:subject:science', chapterId: 'lab:chapter:lamp-globe', topicId: 'lab:topic:lamp-globe-model',
+    conceptId: 'lab:concept:lit-side', objectiveId: 'lab:objective:describe-light',
+    studentQuestion: 'Which side faces the lamp?', requestedLanguage: 'en', strategy: 'new_concept',
+  });
+  assert.ok(result.evidence.some((record) => record.recordKey === first.recordKey));
+  assert.ok(result.evidence.some((record) => record.recordKey === sameSource.recordKey));
+  assert.equal(result.references.filter((ref) => ref.referenceId === first.referenceId).length, 1);
+  assert.equal(result.references.find((ref) => ref.referenceId === first.referenceId)?.source.title,
+    'Fictional reviewer test note');
+  sameSource.review.reviewedAt = '2026-01-03T00:00:00Z';
+  assert.throws(() => stagePackage(JSON.stringify(value)), /conflicting reference association/);
+  sameSource.review.reviewedAt = first.review.reviewedAt;
+
+  const otherSource = value.records.find((record: any) => record.recordKey === 'lab:knowledge:event-fact-en');
+  otherSource.referenceId = first.referenceId;
+  assert.throws(() => stagePackage(JSON.stringify(value)), /conflicting reference association/);
+  otherSource.referenceId = otherSource.recordKey.replace(':knowledge:', ':reference:');
+
+  value.sourceCatalog.push({ ...value.sourceCatalog[0], sourceId: 'lab:source:alternate',
+    location: { section: 'different-location' } });
+  sameSource.sourceId = 'lab:source:alternate';
+  assert.throws(() => stagePackage(JSON.stringify(value)), /conflicting reference association/);
+  value.sourceCatalog[2].location = value.sourceCatalog[0].location;
+  value.sourceCatalog[2].edition = 'different-edition';
+  assert.throws(() => stagePackage(JSON.stringify(value)), /conflicting reference association/);
+});
+
+test('topic counts and exact question wording match TeachingEngine bounds', () => {
+  const value = copy();
+  const topicId = 'demo:topic:lamp-globe-model';
+  for (let i = 0; i < 18; i++) {
+    const objectiveId = `demo:objective:extra-${i}`;
+    value.objectives.push({ objectiveId, topicId, description: `Synthetic objective ${i}` });
+    value.concepts.push({ conceptId: `demo:concept:extra-${i}`, topicId,
+      label: `Synthetic concept ${i}`, objectiveIds: [objectiveId] });
+  }
+  assert.doesNotThrow(() => stagePackage(JSON.stringify(value)));
+  value.objectives.push({ objectiveId: 'demo:objective:overflow', topicId, description: 'Overflow' });
+  assert.throws(() => stagePackage(JSON.stringify(value)), /teaching objective limit of 20/);
+  value.objectives.pop();
+  value.concepts.push({ conceptId: 'demo:concept:overflow', topicId, label: 'Overflow', objectiveIds: [] });
+  assert.throws(() => stagePackage(JSON.stringify(value)), /teaching concept limit of 20/);
+  value.concepts.pop();
+
+  const question = value.records.find((record: any) => record.kind === 'question' && record.language === 'en');
+  question.text = 'Q'.repeat(300);
+  assert.doesNotThrow(() => stagePackage(JSON.stringify(value)));
+  question.text += 'Q';
+  assert.throws(() => stagePackage(JSON.stringify(value)), /at most 300/);
+  question.text = 'Which step?'; question.objectiveIds = [];
+  assert.throws(() => stagePackage(JSON.stringify(value)), /question is incompatible with teaching context/);
+});

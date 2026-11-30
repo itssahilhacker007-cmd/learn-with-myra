@@ -111,3 +111,24 @@ test('known quarter contradiction is rejected but unknown claims are not certifi
   assert.doesNotMatch(result.response.explanation, /Four parts are in a quarter/);
   assert.deepEqual(result.response.verifiedRefs, []);
 });
+
+test('boundary-sized valid topic and approved question reach the existing engine', async () => {
+  const value = JSON.parse(fixture) as Record<string, any>;
+  const topicId = 'demo:topic:lamp-globe-model';
+  for (let i = 0; i < 18; i++) {
+    const objectiveId = `demo:objective:extra-${i}`;
+    value.objectives.push({ objectiveId, topicId, description: `Synthetic objective ${i}` });
+    value.concepts.push({ conceptId: `demo:concept:extra-${i}`, topicId,
+      label: `Synthetic concept ${i}`, objectiveIds: [objectiveId] });
+  }
+  const question = value.records.find((record: any) => record.recordKey === 'demo:knowledge:lamp-question-en');
+  question.text = 'Q'.repeat(300);
+  const calls = { count: 0, payload: '' };
+  const service = new CurriculumTeachingService(indexFor(value), new TeachingEngine(model(
+    JSON.stringify({ explanation: 'The side facing the lamp is lit.', responseLanguage: 'en', questionCandidateIndex: 0 }), calls)));
+  const result = await service.teach({ backend: backend(), request: request('check') });
+  assert.equal(calls.count, 1);
+  assert.equal(result.response.followUp?.prompt, question.text);
+  assert.equal(JSON.parse(calls.payload).conceptId, 'demo:concept:lit-side');
+  assert.equal(JSON.parse(calls.payload).objectiveId, 'demo:objective:describe-light');
+});
