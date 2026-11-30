@@ -6,9 +6,11 @@ import {defineConfig} from 'vite';
 
 const appVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')).version as string;
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const student = mode === 'student';
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: student ? [react()] : [react(), tailwindcss()],
+    publicDir: student ? false : undefined,
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
     },
@@ -18,15 +20,17 @@ export default defineConfig(() => {
       },
     },
     build: {
+      ...(student ? { outDir: 'dist/student', emptyOutDir: true } : {}),
       rollupOptions: {
-        output: {
+        ...(student ? { input: path.resolve(__dirname, 'student.html') } : {}),
+        ...(!student ? { output: {
           // Split the 3D stack out of the app bundle so the UI shell can
           // paint while the character engine is still being fetched.
           manualChunks: {
             three: ['three'],
             character: ['mmd-parser'],
           },
-        },
+        } } : {}),
       },
       chunkSizeWarningLimit: 800,
     },
