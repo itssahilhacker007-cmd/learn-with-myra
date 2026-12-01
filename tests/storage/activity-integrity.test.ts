@@ -69,6 +69,10 @@ test('binding is atomic, mismatched definitions fail closed, and committed repla
     const run = service.start(owner.context, owner.sessionId, activityId, 1_500);
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_run_definitions WHERE run_id = ?')
       .get(run.activityRunId)?.n, 1);
+    assert.throws(() => db.prepare(`INSERT INTO historical_activity_runs(learner_id, run_id)
+      VALUES (?, ?)`).run(owner.learnerId, run.activityRunId), /immutable activity binding/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM historical_activity_runs WHERE run_id = ?')
+      .get(run.activityRunId)?.n, 0);
     const recovered = service.start(owner.context, owner.sessionId, activityId, 1_500);
     assert.deepEqual(recovered, run);
     assert.throws(() => new EducationalActivityService(db, learning, changed)
@@ -92,16 +96,50 @@ test('legacy unbound active run remains protected and cannot be recovered',
   async () => withSyntheticLearningDatabase(({ db, index, learners }) => {
     const owner = learners[0]; const original = catalog(index).forLanguage('en');
     const entry = original.get(activityId);
+    const legacyRunId = `run:${randomUUID()}`;
     db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
       curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(`run:${randomUUID()}`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(legacyRunId,
       owner.learnerId, owner.sessionId, activityId, entry.game.gameId, index.digest,
       entry.activityRuleVersion, 1_500, 1_500);
+    const terminalRunId = `run:${randomUUID()}`;
+    db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
+      curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'incomplete', ?, ?)`).run(terminalRunId,
+      owner.learnerId, owner.sessionId, activityId, entry.game.gameId, index.digest,
+      entry.activityRuleVersion, 1_500, 1_500);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM historical_activity_runs WHERE learner_id = ?')
+      .get(owner.learnerId)?.n, 2);
+    for (const runId of [legacyRunId, terminalRunId]) {
+      assert.throws(() => db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint)
+        VALUES (?, ?, ?)`).run(owner.learnerId, runId, original.fingerprint(activityId)), /historical activity run/);
+      assert.equal(db.prepare('SELECT fingerprint FROM activity_run_definitions WHERE run_id = ?')
+        .get(runId), undefined);
+    }
+    assert.throws(() => db.prepare('UPDATE historical_activity_runs SET run_id = ? WHERE run_id = ?')
+      .run(`run:${randomUUID()}`, legacyRunId), /historical activity run/);
+    assert.throws(() => db.prepare('DELETE FROM historical_activity_runs WHERE run_id = ?')
+      .run(legacyRunId), /historical activity run/);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO historical_activity_runs(learner_id, run_id)
+      VALUES (?, ?)`).run(owner.learnerId, legacyRunId), /historical activity run/);
+    assert.throws(() => db.prepare(`INSERT INTO historical_activity_runs(learner_id, run_id)
+      VALUES (?, ?) ON CONFLICT(learner_id, run_id) DO UPDATE SET run_id = excluded.run_id`)
+      .run(owner.learnerId, legacyRunId), /historical activity run/);
+    assert.throws(() => db.prepare('DELETE FROM activity_runs WHERE run_id = ?')
+      .run(legacyRunId), /historical activity run/);
+    assert.throws(() => db.prepare(`INSERT OR REPLACE INTO activity_runs
+      SELECT * FROM activity_runs WHERE run_id = ?`).run(legacyRunId), /historical activity run/);
     assert.equal(assessmentProtectionSnapshot(db, owner.context, 1_500).activeIds.length, 1);
     assert.throws(() => getOrStartActivity(db, owner.context, original,
       owner.sessionId, activityId, 1_500), /INCONSISTENT_RUNS/);
+    const learning = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    assert.throws(() => new EducationalActivityService(db, learning, catalog(index))
+      .complete(owner.context, legacyRunId, request), /DEFINITION_UNAVAILABLE/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_runs WHERE session_id = ?')
-      .get(owner.sessionId)?.n, 1);
+      .get(owner.sessionId)?.n, 2);
+    deleteAuthorizedLearner(db, owner.context);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM historical_activity_runs WHERE learner_id = ?')
+      .get(owner.learnerId)?.n, 0);
   }));
 
 test('binding insertion failure rolls back the new run', async () => withSyntheticLearningDatabase(({ db, index, learners }) => {
@@ -114,6 +152,20 @@ test('binding insertion failure rolls back the new run', async () => withSynthet
     .get(owner.sessionId)?.n, 0);
   db.execTrusted('DROP TRIGGER synthetic_binding_failure');
 }));
+
+test('a failed run insertion rolls back its preceding authorized binding',
+  async () => withSyntheticLearningDatabase(({ db, index, learners }) => {
+    const owner = learners[0];
+    db.execTrusted(`CREATE TRIGGER synthetic_run_failure BEFORE INSERT ON activity_runs
+      BEGIN SELECT RAISE(ABORT, 'synthetic run failure'); END`);
+    assert.throws(() => getOrStartActivity(db, owner.context, catalog(index).forLanguage('en'),
+      owner.sessionId, activityId, 1_500), /synthetic run failure/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM activity_runs WHERE session_id = ?')
+      .get(owner.sessionId)?.n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM activity_run_definitions WHERE learner_id = ?')
+      .get(owner.learnerId)?.n, 0);
+    db.execTrusted('DROP TRIGGER synthetic_run_failure');
+  }));
 
 test('SQLite rejects binding update, upsert, replace, and delete while preserving the original definition',
   async () => withSyntheticLearningDatabase(({ db, index, learners }) => {

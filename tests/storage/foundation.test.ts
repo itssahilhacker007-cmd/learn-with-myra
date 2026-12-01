@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import type { CompleteActivityResponse } from '../../shared/education/contracts.v1';
 import { SYNTHETIC_LEARNERS, SYNTHETIC_STORAGE_SECRET, syntheticCurriculumIndex } from '../../fixtures/education/storage.synthetic';
 import { SyntheticIdentityResolver, requireAuthorizedLearner, type AuthorizedLearnerContext } from '../../education/storage/identity';
 import { createSyntheticBinding, createSyntheticLearner, deleteAuthorizedLearner, disableLearner,
   exportAuthorizedLearner, readAuthorizedLearner, revokeSyntheticBinding, updatePreferredLanguage } from '../../education/storage/learnerRepo';
 import { applyMigrations, STORAGE_MIGRATIONS } from '../../education/storage/migrations';
+import { reserve, finish } from '../../education/storage/idempotencyRepo';
+import { isCompleteActivityResponse } from '../../education/storage/activityRepo';
+import { LearningService } from '../../education/storage/learningService';
 import { applySyntheticProgressEvent, authorizeSyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
 import { createLearningSession, expireOverdueSessions, getOwnedSession, transitionSession } from '../../education/storage/sessionRepo';
 import { openStudentDatabase, StudentDatabase } from '../../education/storage/sqlite';
 import { writeTransaction } from '../../education/storage/transaction';
+import { SYNTHETIC_LEDGER, syntheticActivityCatalog } from '../../fixtures/education/learning-services.synthetic';
 
 async function withDatabase(work: (db: StudentDatabase, dir: string) => void | Promise<void>): Promise<void> {
   const root = await mkdtemp(path.join(tmpdir(), 'myra-storage-test-'));
@@ -62,7 +67,7 @@ test('fresh schema, migration metadata, SQLite settings and closure', async () =
   assert.equal(db.prepare('PRAGMA synchronous').get()?.synchronous, 2);
   for (const name of ['learners', 'access_bindings', 'learning_sessions', 'learner_revisions', 'objective_progress',
     'question_issues', 'assessment_attempts', 'assessment_attempt_order',
-    'activity_runs', 'activity_run_definitions', 'learner_protection_epochs',
+    'activity_runs', 'activity_run_definitions', 'historical_activity_runs', 'learner_protection_epochs',
     'activity_completions', 'idempotency_ledger']) {
     assert.equal(db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name=?").get(name)?.present, 1);
   }
@@ -104,15 +109,34 @@ test('v2 historical activity data survives v3 without invented definition bindin
   const filename = path.join(learningDir, 'student-learning.sqlite');
   const old = new StudentDatabase(new DatabaseSync(filename, { enableForeignKeyConstraints: true }), filename);
   let learnerId = ''; let sessionId = '';
+  const index = syntheticCurriculumIndex();
+  const completedRunId = `run:${randomUUID()}`;
+  const retryId = randomUUID();
+  const historicalResponse: CompleteActivityResponse = {
+    activityRunId: completedRunId as CompleteActivityResponse['activityRunId'], state: 'completed',
+    feedback: 'Fictional historical completion.', remainingQuestionIds: [], progressRevision: 0 };
   try {
     applyMigrations(old, STORAGE_MIGRATIONS.slice(0, 2));
     const [owner] = people(old); learnerId = owner.created.learnerId;
-    const index = syntheticCurriculumIndex();
     sessionId = createLearningSession(old, owner.context, index, owner.fixture.session, 1_000, 2_000).sessionId;
     old.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
       curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
       VALUES ('run:legacy', ?, ?, 'demo:activity:legacy', 'demo:game:legacy', ?, 'synthetic-1', 'active', 1000, 1000)`)
       .run(learnerId, sessionId, index.digest);
+    old.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
+      curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, 'demo:activity:legacy', 'demo:game:legacy', ?, 'synthetic-1', 'completed', 1000, 1500)`)
+      .run(completedRunId, learnerId, sessionId, index.digest);
+    old.prepare(`INSERT INTO activity_completions(learner_id, run_id, completed_at_ms,
+      activity_rule_version, score_earned, score_possible, progress_revision)
+      VALUES (?, ?, 1500, 'synthetic-1', NULL, NULL, 0)`).run(learnerId, completedRunId);
+    const key = { operation: 'activity_complete' as const, resourceId: completedRunId, clientRequestId: retryId };
+    const payload = { completion: 'complete', responses: [] };
+    const reservation = reserve(old, owner.context, SYNTHETIC_LEDGER, key, payload,
+      1_500, isCompleteActivityResponse);
+    assert.equal(reservation.kind, 'reserved');
+    if (reservation.kind === 'reserved') finish(old, owner.context, SYNTHETIC_LEDGER, key,
+      reservation.leaseToken, 1_501, 200, historicalResponse, isCompleteActivityResponse);
   } finally { old.close(); }
   try {
     const migrated = openStudentDatabase({ studentDataDir: dir });
@@ -120,8 +144,22 @@ test('v2 historical activity data survives v3 without invented definition bindin
       assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 3);
       assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get('run:legacy')?.state,
         'active');
+      assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?')
+        .get(completedRunId)?.state, 'completed');
       assert.equal(migrated.prepare('SELECT fingerprint FROM activity_run_definitions WHERE run_id = ?')
         .get('run:legacy'), undefined);
+      assert.equal(migrated.prepare('SELECT count(*) AS n FROM historical_activity_runs WHERE learner_id = ?')
+        .get(learnerId)?.n, 2);
+      for (const runId of ['run:legacy', completedRunId]) assert.throws(() => migrated.prepare(
+        'INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint) VALUES (?, ?, ?)')
+        .run(learnerId, runId, `v1:${'a'.repeat(64)}`), /historical activity run/);
+      const context = new SyntheticIdentityResolver(migrated,
+        { bindingKey: SYNTHETIC_LEARNERS[0].bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+      const replay = new LearningService(migrated, SYNTHETIC_LEDGER, () => 1_600)
+        .recordEvaluatedActivity(context, syntheticActivityCatalog(index), completedRunId,
+          { clientRequestId: retryId, completion: 'complete', responses: [] },
+          () => { throw new Error('Historical replay must not regrade.'); });
+      assert.deepEqual(replay, historicalResponse);
       assert.equal(migrated.prepare('PRAGMA foreign_key_check').get(), undefined);
       for (const version of [1, 2]) assert.equal(migrated.prepare(
         'SELECT checksum FROM schema_migrations WHERE version = ?').get(version)?.checksum,
@@ -253,6 +291,9 @@ test('missing required index and unexpected trigger are safe schema mismatches',
   for (const change of [
     (db: StudentDatabase) => db.execTrusted('DROP INDEX objective_progress_owner_digest_idx'),
     (db: StudentDatabase) => db.execTrusted('DROP TRIGGER activity_binding_no_update'),
+    (db: StudentDatabase) => db.execTrusted('DROP TRIGGER activity_binding_no_historical'),
+    (db: StudentDatabase) => db.execTrusted('DROP TRIGGER historical_run_no_bound_insert'),
+    (db: StudentDatabase) => db.execTrusted('DROP TRIGGER historical_run_classify'),
     (db: StudentDatabase) => {
       db.execTrusted('DROP TRIGGER activity_binding_no_direct_delete');
       db.execTrusted(`CREATE TRIGGER activity_binding_no_direct_delete BEFORE DELETE ON activity_run_definitions

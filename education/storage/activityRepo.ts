@@ -137,12 +137,14 @@ export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearn
       requireRunBinding(db, learnerId, runId, fingerprint, 'INCONSISTENT_RUNS');
     } else {
       runId = `run:${randomUUID()}`;
+      // The deferred foreign key permits an internal binding-first insert in this one write transaction.
+      // Any run inserted without its binding is permanently classified as unbound by the v3 trigger.
+      db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint) VALUES (?, ?, ?)`)
+        .run(learnerId, runId, fingerprint);
       db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
         curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(runId, learnerId, sessionId,
         entry.game.activityId, entry.game.gameId, catalog.index.digest, entry.activityRuleVersion, nowMs, nowMs);
-      db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint) VALUES (?, ?, ?)`)
-        .run(learnerId, runId, fingerprint);
     }
     return { activityRunId: runId as StartActivityResponse['activityRunId'],
       sessionId: sessionId as StartActivityResponse['sessionId'], activityId,

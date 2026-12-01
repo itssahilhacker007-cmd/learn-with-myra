@@ -16,8 +16,17 @@ export const STORAGE_MIGRATIONS: readonly Migration[] = [
     fingerprint TEXT NOT NULL CHECK (substr(fingerprint, 1, 3) = 'v1:'
       AND length(fingerprint) = 67 AND substr(fingerprint, 4) NOT GLOB '*[^0-9a-f]*'),
     PRIMARY KEY (learner_id, run_id),
+    FOREIGN KEY (learner_id, run_id) REFERENCES activity_runs(learner_id, run_id)
+      ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+  ) STRICT;
+CREATE TABLE historical_activity_runs (
+    learner_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    PRIMARY KEY (learner_id, run_id),
     FOREIGN KEY (learner_id, run_id) REFERENCES activity_runs(learner_id, run_id) ON DELETE CASCADE
   ) STRICT;
+INSERT INTO historical_activity_runs(learner_id, run_id)
+  SELECT learner_id, run_id FROM activity_runs;
 CREATE TRIGGER activity_binding_no_duplicate BEFORE INSERT ON activity_run_definitions
   WHEN EXISTS (SELECT 1 FROM activity_run_definitions
     WHERE learner_id = NEW.learner_id AND run_id = NEW.run_id)
@@ -28,14 +37,45 @@ CREATE TRIGGER activity_binding_no_direct_delete BEFORE DELETE ON activity_run_d
   WHEN EXISTS (SELECT 1 FROM activity_runs
     WHERE learner_id = OLD.learner_id AND run_id = OLD.run_id)
   BEGIN SELECT RAISE(ABORT, 'immutable activity binding'); END;
-CREATE TRIGGER activity_bound_run_no_replace BEFORE INSERT ON activity_runs
-  WHEN EXISTS (SELECT 1 FROM activity_run_definitions WHERE run_id = NEW.run_id)
+CREATE TRIGGER activity_binding_no_historical BEFORE INSERT ON activity_run_definitions
+  WHEN EXISTS (SELECT 1 FROM historical_activity_runs
+    WHERE learner_id = NEW.learner_id AND run_id = NEW.run_id)
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
+CREATE TRIGGER historical_run_no_duplicate BEFORE INSERT ON historical_activity_runs
+  WHEN EXISTS (SELECT 1 FROM historical_activity_runs
+    WHERE learner_id = NEW.learner_id AND run_id = NEW.run_id)
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
+CREATE TRIGGER historical_run_no_bound_insert BEFORE INSERT ON historical_activity_runs
+  WHEN EXISTS (SELECT 1 FROM activity_run_definitions
+    WHERE learner_id = NEW.learner_id AND run_id = NEW.run_id)
   BEGIN SELECT RAISE(ABORT, 'immutable activity binding'); END;
+CREATE TRIGGER historical_run_no_update BEFORE UPDATE ON historical_activity_runs
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
+CREATE TRIGGER historical_run_no_direct_delete BEFORE DELETE ON historical_activity_runs
+  WHEN EXISTS (SELECT 1 FROM activity_runs
+    WHERE learner_id = OLD.learner_id AND run_id = OLD.run_id)
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
+CREATE TRIGGER activity_bound_run_no_replace BEFORE INSERT ON activity_runs
+  WHEN EXISTS (SELECT 1 FROM activity_runs WHERE run_id = NEW.run_id)
+    AND EXISTS (SELECT 1 FROM activity_run_definitions WHERE run_id = NEW.run_id)
+  BEGIN SELECT RAISE(ABORT, 'immutable activity binding'); END;
+CREATE TRIGGER historical_run_no_replace BEFORE INSERT ON activity_runs
+  WHEN EXISTS (SELECT 1 FROM historical_activity_runs WHERE run_id = NEW.run_id)
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
 CREATE TRIGGER activity_bound_run_no_direct_delete BEFORE DELETE ON activity_runs
   WHEN EXISTS (SELECT 1 FROM activity_run_definitions
       WHERE learner_id = OLD.learner_id AND run_id = OLD.run_id)
     AND EXISTS (SELECT 1 FROM learners WHERE learner_id = OLD.learner_id)
   BEGIN SELECT RAISE(ABORT, 'immutable activity binding'); END;
+CREATE TRIGGER historical_run_no_parent_delete BEFORE DELETE ON activity_runs
+  WHEN EXISTS (SELECT 1 FROM historical_activity_runs
+      WHERE learner_id = OLD.learner_id AND run_id = OLD.run_id)
+    AND EXISTS (SELECT 1 FROM learners WHERE learner_id = OLD.learner_id)
+  BEGIN SELECT RAISE(ABORT, 'historical activity run'); END;
+CREATE TRIGGER historical_run_classify AFTER INSERT ON activity_runs
+  WHEN NOT EXISTS (SELECT 1 FROM activity_run_definitions
+    WHERE learner_id = NEW.learner_id AND run_id = NEW.run_id)
+  BEGIN INSERT INTO historical_activity_runs(learner_id, run_id) VALUES (NEW.learner_id, NEW.run_id); END;
 CREATE TABLE learner_protection_epochs (
     learner_id TEXT PRIMARY KEY REFERENCES learners(learner_id) ON DELETE CASCADE,
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0)
