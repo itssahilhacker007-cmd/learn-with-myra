@@ -3,11 +3,26 @@ import http, { type Server } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLaunchCapability, studentAccess } from './studentAccess';
+import { educationRouter } from './api/router';
+import { syntheticApiCatalog } from '../fixtures/education/api.synthetic';
+import { openStudentDatabase, type StudentDatabase } from './storage/sqlite';
+import { IdentityError, SyntheticIdentityResolver } from './storage/identity';
+import { createSyntheticLearner } from './storage/learnerRepo';
+import { LearningService } from './storage/learningService';
+import { AssessmentService } from './assessment/service';
+import { CurriculumTeachingService } from './curriculum/teachingService';
+import type { EducationApiServices } from './api/types';
 
 export interface StudentServerOptions {
   port?: number;
   capability?: string;
   staticDir?: string;
+  /** Explicit fictional development mode; credentials are backend configuration only. */
+  syntheticApi?: {
+    studentDataDir: string; bindingKey: string; identitySecret: Uint8Array; ledgerSecret: Uint8Array;
+    provisionSyntheticLearner?: boolean; clock?: () => number;
+    teacher?: CurriculumTeachingService;
+  };
 }
 
 export interface StudentServer {
@@ -28,6 +43,34 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
   const app = express();
   const server = http.createServer(app);
   const staticDir = path.resolve(options.staticDir ?? defaultStaticDir);
+  let db: StudentDatabase | undefined;
+  let services: EducationApiServices | undefined;
+  const activeInference = new Set<AbortController>();
+  if (options.syntheticApi) {
+    const config = options.syntheticApi;
+    if (config.identitySecret.byteLength < 32 || config.ledgerSecret.byteLength < 32) {
+      throw new Error('Synthetic development configuration is incomplete.');
+    }
+    db = openStudentDatabase({ studentDataDir: config.studentDataDir });
+    try {
+      const clock = config.clock ?? Date.now;
+      const binding = { bindingKey: config.bindingKey, secret: config.identitySecret };
+      const identity = new SyntheticIdentityResolver(db, binding);
+      if (config.provisionSyntheticLearner) {
+        try { identity.resolve(); } catch (error) {
+          if (!(error instanceof IdentityError) || error.code !== 'UNAUTHORIZED') throw error;
+          createSyntheticLearner(db, 'en', binding, clock());
+        }
+      }
+      identity.resolve();
+      const catalog = syntheticApiCatalog();
+      const learning = new LearningService(db, { secret: config.ledgerSecret,
+        retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 }, clock);
+      services = { ...catalog, db, identity, learning, clock,
+        assessmentService: new AssessmentService(db, learning, catalog.assessment),
+        teacher: config.teacher ?? new CurriculumTeachingService(catalog.index) };
+    } catch (error) { db.close(); throw error; }
+  }
 
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -47,6 +90,8 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
   app.get('/api/education/internal/smoke', (_req, res) => {
     res.json({ status: 'ok', fixture: 'synthetic', studentRuntime: true });
   });
+  if (services) app.use('/api/education/v1', educationRouter(services,
+    (controller) => activeInference.add(controller), (controller) => { activeInference.delete(controller); }));
 
   app.get(['/', '/student.html'], (_req, res) => {
     res.sendFile(path.join(staticDir, 'student.html'), (error) => {
@@ -68,22 +113,37 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
   return {
     app, server, capability,
     listen: () => new Promise((resolve, reject) => {
-      server.once('error', reject);
+      const startupError = (error: Error) => {
+        try { db?.close(); } catch { /* Preserve the listener failure. */ }
+        reject(error);
+      };
+      server.once('error', startupError);
       server.listen(port, '127.0.0.1', () => {
-        server.off('error', reject);
+        server.off('error', startupError);
         const address = server.address();
         if (!address || typeof address === 'string') return reject(new Error('Student listener address unavailable.'));
         resolve(`http://127.0.0.1:${address.port}`);
       });
     }),
     close: () => new Promise((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
+      for (const controller of activeInference) controller.abort();
+      server.close((error) => {
+        try { db?.close(); } catch (closeError) { reject(closeError); return; }
+        error ? reject(error) : resolve();
+      });
     }),
   };
 }
 
 if (process.env.MYRA_STUDENT_RUN === '1') {
-  const student = createStudentServer({ capability: process.env.MYRA_STUDENT_CAPABILITY });
+  const syntheticApi = process.env.MYRA_STUDENT_SYNTHETIC_API === '1' ? {
+    studentDataDir: process.env.MYRA_STUDENT_DATA_DIR ?? '',
+    bindingKey: process.env.MYRA_STUDENT_SYNTHETIC_BINDING ?? '',
+    identitySecret: new TextEncoder().encode(process.env.MYRA_STUDENT_SYNTHETIC_IDENTITY_SECRET ?? ''),
+    ledgerSecret: new TextEncoder().encode(process.env.MYRA_STUDENT_SYNTHETIC_LEDGER_SECRET ?? ''),
+    provisionSyntheticLearner: process.env.MYRA_STUDENT_SYNTHETIC_PROVISION === '1',
+  } : undefined;
+  const student = createStudentServer({ capability: process.env.MYRA_STUDENT_CAPABILITY, syntheticApi });
   student.listen().then((origin) => {
     console.log(`Student backend listening on ${origin}`);
   }).catch((error) => {

@@ -7,10 +7,26 @@ export const STUDENT_CAPABILITY_HEADER = 'x-myra-student-launch';
 // A future educational endpoint must explicitly opt in to launch protection.
 const STUDENT_ROUTES: ReadonlyArray<{ method: string; path: string; launchRequired: boolean }> = [
   { method: 'GET', path: '/api/education/internal/smoke', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/catalog', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/chapters/:chapterId', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/topics/:topicId', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/sessions', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/sessions/:sessionId/messages', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/sessions/:sessionId/teaching', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/sessions/:sessionId/questions', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/sessions/:sessionId/answers', launchRequired: true },
   { method: 'GET', path: '/', launchRequired: false },
   { method: 'GET', path: '/student.html', launchRequired: false },
 ];
 const STUDENT_ASSET_PATH = /^\/assets\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+const sessionSegment = 'session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+function matchesRoute(pattern: string, actual: string): boolean {
+  if (!pattern.includes(':')) return pattern === actual;
+  const expression = pattern.split('/').map((part) => part === ':sessionId' ? sessionSegment
+    : part === ':chapterId' ? '[A-Za-z0-9_-]+:chapter:[A-Za-z0-9_-]+'
+      : part === ':topicId' ? '[A-Za-z0-9_-]+:topic:[A-Za-z0-9_-]+' : part).join('/');
+  return new RegExp(`^${expression}$`).test(actual);
+}
 
 /** One process lifetime. Never persist or place this value in a URL. */
 export function createLaunchCapability(): string {
@@ -34,7 +50,7 @@ export function studentAccess(expectedOrigin: string, capability: string) {
       res.status(403).json({ error: { code: 'ACCESS_DENIED', message: 'Request origin is not trusted.' } });
       return;
     }
-    const route = STUDENT_ROUTES.find((item) => item.method === req.method && item.path === req.path);
+    const route = STUDENT_ROUTES.find((item) => item.method === req.method && matchesRoute(item.path, req.path));
     const publicAsset = req.method === 'GET' && STUDENT_ASSET_PATH.test(req.path);
     if (!route && !publicAsset) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not available.' } });

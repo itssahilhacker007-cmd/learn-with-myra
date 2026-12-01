@@ -226,6 +226,7 @@ export class LearningService {
       // Every external or asynchronous operation runs after the reservation commits.
       if (this.db.isTransaction) throw new LearningServiceError('INFERENCE_FAILED');
       const result = await teacher.teach({ backend, request, signal });
+      if (signal?.aborted) throw new LearningServiceError('INFERENCE_FAILED');
       const response = result.response;
       if (!isTeachingResponse(response) || response.sessionId !== sessionId || response.turnId !== turnId
         || response.topicId !== session.topicId || response.requestedLanguage !== session.requestedLanguage
@@ -234,6 +235,7 @@ export class LearningService {
         throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       }
       writeTransaction(this.db, () => {
+        if (signal?.aborted) throw new LearningServiceError('INFERENCE_FAILED');
         const nowMs = this.clock();
         requireActiveCurriculumSession(this.db, context, sessionId, index, nowMs);
         const currentIssues = activeIssueIds(this.db, context, sessionId, nowMs);
@@ -258,5 +260,12 @@ export class LearningService {
       if (error instanceof LearningServiceError) throw error;
       throw new LearningServiceError('INFERENCE_FAILED');
     }
+  }
+
+  /** The explicit action contract has no client retry key; each invocation has an internal lease. */
+  handleExplicitTeachingAction(context: AuthorizedLearnerContext, index: CurriculumIndex, teacher: Teacher,
+    sessionId: string, request: TeachingRequest, policy: TeachingPolicy,
+    signal?: AbortSignal): Promise<TeachingResponse> {
+    return this.handleTeachingMessage(context, index, teacher, sessionId, randomUUID(), request, policy, signal);
   }
 }
