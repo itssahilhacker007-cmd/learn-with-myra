@@ -105,7 +105,8 @@ test('feedback and adaptive actions use approved wording with honest fallback', 
   const wrongAnswer = { kind: 'choice' as const, optionId: 'far-side' };
   const wrong = evaluateAnswer(definition, catalog.scope(definition, 'en'), wrongAnswer);
   const mapped = selectFeedback(definition, 'en', wrong, wrongAnswer, 2);
-  assert.match(mapped.text, /Check which side/);
+  assert.equal(mapped.text, definition.hints![1].text.en);
+  assert.equal(mapped.hint?.text, mapped.text);
   assert.equal(mapped.hint?.level, 2);
   for (const level of [1, 2, 3] as const) {
     assert.equal(selectFeedback(definition, 'en', wrong, wrongAnswer, level).hint?.level, level);
@@ -123,8 +124,45 @@ test('feedback and adaptive actions use approved wording with honest fallback', 
   assert.equal(selectAdaptiveAction({ result: { kind: 'uncertain', reason: 'unsupported_text' },
     currentState: 'not_started', scoredAttempts: 0, distinctCorrectQuestions: 0,
     hasApprovedHint: true, hasApprovedActivity: false }).action, 'request_clarification');
+  assert.equal(selectAdaptiveAction({ result: { kind: 'incorrect', score: { earned: 0, possible: 1 } },
+    currentState: 'not_started', scoredAttempts: 0, distinctCorrectQuestions: 0,
+    hasApprovedHint: false, hasApprovedActivity: false }).action, 'review_objective');
   const fallback = structuredClone(definition); fallback.feedback.correct.mr = undefined;
   const delivered = selectFeedback(fallback, 'mr', { kind: 'correct', score: { earned: 1, possible: 1 } },
     { kind: 'choice', optionId: 'marked-side' });
   assert.equal(delivered.language, 'en'); assert.equal(delivered.fallback, true);
+});
+
+test('approved hints use exact requested or fallback wording with honest language metadata', () => {
+  const index = syntheticCurriculumIndex();
+  const original = syntheticAssessmentDefinitions(index);
+  const make = (change: (items: typeof original) => void) => {
+    const definitions = structuredClone(original); change(definitions);
+    return AssessmentCatalog.synthetic(index, definitions).get('demo:question:lamp-order');
+  };
+  const wrong = { kind: 'arrangement' as const, itemIds: ['name', 'look'] };
+  const result = { kind: 'incorrect' as const, score: { earned: 0 as const, possible: 1 as const } };
+  const select = (definition: ReturnType<typeof make>, language: 'en' | 'mr' | 'mixed', level: 1 | 2 | 3) =>
+    selectFeedback(definition, language, result, wrong, level);
+  const full = make(() => {});
+  const marathi = select(full, 'mr', 2);
+  assert.equal(marathi.text, full.hints![1].text.mr);
+  assert.deepEqual(marathi.hint, { level: 2, text: full.hints![1].text.mr });
+  assert.equal(marathi.language, 'mr'); assert.equal(marathi.fallback, false);
+  const englishOnly = make((items) => { delete items[4].hints![1].text.mr; });
+  const mrFallback = select(englishOnly, 'mr', 2);
+  assert.equal(mrFallback.text, englishOnly.hints![1].text.en);
+  assert.equal(mrFallback.hint?.level, 2);
+  assert.equal(mrFallback.language, 'en'); assert.equal(mrFallback.fallback, true);
+  const marathiOnly = make((items) => { delete items[4].hints![2].text.en; });
+  const enFallback = select(marathiOnly, 'en', 3);
+  assert.equal(enFallback.text, marathiOnly.hints![2].text.mr);
+  assert.equal(enFallback.language, 'mr'); assert.equal(enFallback.fallback, true);
+  const mixed = select(full, 'mixed', 1);
+  assert.equal(mixed.text, full.hints![0].text.en);
+  assert.equal(mixed.language, 'en'); assert.equal(mixed.fallback, true);
+  const mixedFallback = select(marathiOnly, 'mixed', 3);
+  assert.equal(mixedFallback.text, marathiOnly.hints![2].text.mr);
+  assert.equal(mixedFallback.language, 'mr'); assert.equal(mixedFallback.fallback, true);
+  assert.doesNotMatch(JSON.stringify(mrFallback), /marked-side|correctOptionId/);
 });

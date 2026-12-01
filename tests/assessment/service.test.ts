@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { AssessmentCatalog } from '../../education/assessment/catalog';
 import { AssessmentService } from '../../education/assessment/service';
 import { LearningService } from '../../education/storage/learningService';
 import { getOwnedProgress } from '../../education/storage/progressRepo';
-import { syntheticAssessmentCatalog, SYNTHETIC_MASTERY_QUESTION_IDS } from '../../fixtures/education/assessment.synthetic';
+import { syntheticAssessmentCatalog, syntheticAssessmentDefinitions,
+  SYNTHETIC_MASTERY_QUESTION_IDS } from '../../fixtures/education/assessment.synthetic';
 import { alternateSyntheticIndex, SYNTHETIC_LEDGER,
   withSyntheticLearningDatabase } from '../../fixtures/education/learning-services.synthetic';
 
@@ -107,6 +109,45 @@ test('incorrect answer is authoritative but cannot establish mastery or reveal i
     assert.match(result.response.feedback, /Check which side/);
     assert.doesNotMatch(JSON.stringify(result), /marked-side/);
     assert.equal(getOwnedProgress(db, one.context, index.digest).objectives[0]?.state, 'in_progress');
+  }));
+
+test('graded hint fallback delivers exact approved text and replays unchanged', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const definitions = structuredClone(syntheticAssessmentDefinitions(index));
+    const cards = definitions.find((item) => item.questionId === 'demo:question:cards-order')!;
+    cards.misconceptions = [];
+    delete cards.hints![0].text.mr;
+    const catalog = AssessmentCatalog.synthetic(index, definitions);
+    const one = learners[1];
+    const service = new AssessmentService(db, new LearningService(db, SYNTHETIC_LEDGER, () => 1_500), catalog);
+    service.issue(one.context, one.sessionId, cards.questionId, 5_000);
+    const request = { questionId: cards.questionId,
+      answer: { kind: 'arrangement' as const, itemIds: ['after', 'before'] }, clientRequestId: randomUUID() };
+    const result = service.submit(one.context, one.sessionId, request);
+    assert.equal(result.kind, 'graded');
+    if (result.kind !== 'graded') throw new Error('unexpected result');
+    assert.equal(result.response.feedback, cards.hints![0].text.en);
+    assert.equal(result.response.hintLevel, 1);
+    assert.deepEqual(service.submit(one.context, one.sessionId, request), result);
+    assert.doesNotMatch(JSON.stringify(result), /correctOptionId|acceptedOrders/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 1);
+  }));
+
+test('an unavailable level-one hint selects safe generic feedback', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const definitions = syntheticAssessmentDefinitions(index);
+    const order = definitions.find((item) => item.questionId === 'demo:question:lamp-order')!;
+    order.hints = order.hints!.filter((item) => item.level !== 1);
+    const catalog = AssessmentCatalog.synthetic(index, definitions);
+    const one = learners[0];
+    const service = new AssessmentService(db, new LearningService(db, SYNTHETIC_LEDGER, () => 1_500), catalog);
+    service.issue(one.context, one.sessionId, order.questionId, 5_000);
+    const result = service.submit(one.context, one.sessionId, { questionId: order.questionId,
+      answer: { kind: 'arrangement', itemIds: ['name', 'look'] }, clientRequestId: randomUUID() });
+    assert.equal(result.kind, 'graded');
+    if (result.kind !== 'graded') throw new Error('unexpected result');
+    assert.equal(result.response.feedback, order.feedback.incorrect.en);
+    assert.equal(result.response.hintLevel, undefined);
   }));
 
 test('five distinct synthetic questions can establish provisional mastery without unlocks', async () =>

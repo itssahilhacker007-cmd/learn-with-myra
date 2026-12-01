@@ -75,7 +75,9 @@ export class AssessmentService {
           const state = storedState as ObjectiveProgressState;
           const action = selectAdaptiveAction({ result: evaluation, currentState: state,
             scoredAttempts: history.length, distinctCorrectQuestions: new Set(history.filter((item) => item.correct)
-              .map((item) => item.questionId)).size, hasApprovedHint: !!definition.hints?.length,
+              .map((item) => item.questionId)).size,
+            hasApprovedHint: !!definition.hints?.some((item) => item.level === 1
+              && (item.text.en || item.text.mr)),
             hasApprovedActivity: false });
           const feedback = selectFeedback(definition, session.requestedLanguage, evaluation, request.answer,
             action.action === 'provide_hint' ? 1 : undefined);

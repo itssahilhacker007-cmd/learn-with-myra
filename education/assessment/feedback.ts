@@ -20,9 +20,9 @@ export function selectFeedback(definition: AssessmentDefinition, requestedLangua
   const mapping = result.kind === 'incorrect' ? supportedMisconception(definition, answer) : undefined;
   const wording = mapping?.feedback ?? definition.feedback[result.kind];
   const selected = choose(wording, requestedLanguage);
-  const approvedHint = requestedHintLevel === undefined ? undefined
-    : definition.hints?.find((item) => item.level === requestedHintLevel);
-  const hintText = approvedHint?.text[selected.language];
-  return { ...selected, ...(approvedHint && hintText
-    ? { hint: { level: approvedHint.level, text: hintText } } : {}) };
+  if (requestedHintLevel === undefined) return selected;
+  const approvedHint = definition.hints?.find((item) => item.level === requestedHintLevel);
+  if (!approvedHint) throw new Error('ASSESSMENT_HINT_UNAVAILABLE');
+  const hint = choose(approvedHint.text, requestedLanguage);
+  return { ...hint, hint: { level: approvedHint.level, text: hint.text } };
 }
