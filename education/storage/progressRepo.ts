@@ -38,42 +38,47 @@ export function authorizeSyntheticProgressEvent(db: StudentDatabase, context: Au
 
 export function applySyntheticProgressEvent(db: StudentDatabase, context: AuthorizedLearnerContext,
   index: CurriculumIndex, event: SyntheticProgressEvent): number {
+  return writeTransaction(db, () => applySyntheticProgressEventInTransaction(db, context, index, event));
+}
+
+/** For an outer authoritative assessment/activity transaction; never starts or commits one. */
+export function applySyntheticProgressEventInTransaction(db: StudentDatabase, context: AuthorizedLearnerContext,
+  index: CurriculumIndex, event: SyntheticProgressEvent): number {
+  if (!db.isTransaction) throw new ProgressError('INVALID_EVENT');
   const learnerId = requireAuthorizedLearner(db, context);
   const issuance = event && typeof event === 'object' ? issuedEvents.get(event) : undefined;
   if (issuance?.db !== db || issuance.learnerId !== learnerId || event.source !== 'synthetic_policy'
     || !['not_started', 'in_progress', 'practiced', 'mastered'].includes(event.nextState)
     || !Number.isSafeInteger(event.expectedRevision) || event.expectedRevision < 0
     || !Number.isSafeInteger(event.occurredAtMs) || event.occurredAtMs < 0) throw new ProgressError('INVALID_EVENT');
-  return writeTransaction(db, () => {
-    const session = getOwnedSession(db, context, event.sessionId);
-    if (session.state !== 'active' || event.occurredAtMs < session.startedAtMs || event.occurredAtMs >= session.expiresAtMs) {
-      throw new ProgressError('SESSION_NOT_ACTIVE');
-    }
-    if (session.curriculumDigest !== index.digest || session.curriculumPackageId !== index.packageId
-      || session.curriculumContentVersion !== index.contentVersion) throw new ProgressError('INVALID_EVENT');
-    if (session.objectiveId !== null && session.objectiveId !== event.objectiveId) {
-      throw new ProgressError('INVALID_EVENT');
-    }
-    index.scope({ subjectId: event.subjectId, chapterId: session.chapterId,
-      topicId: session.topicId, objectiveId: event.objectiveId });
-    const row = db.prepare('SELECT revision FROM learner_revisions WHERE learner_id = ?').get(learnerId);
-    const revision = Number(row?.revision);
-    if (!Number.isSafeInteger(revision) || revision < 0) throw new ProgressError('INVALID_EVENT');
-    if (revision !== event.expectedRevision) throw new ProgressError('STALE_REVISION');
-    if (revision === Number.MAX_SAFE_INTEGER) throw new ProgressError('REVISION_OVERFLOW');
-    const next = revision + 1;
-    db.prepare('UPDATE learner_revisions SET revision = ? WHERE learner_id = ?').run(next, learnerId);
-    db.prepare(`INSERT INTO objective_progress(learner_id, objective_id, curriculum_package_id,
-      curriculum_content_version, curriculum_digest, state, last_revision, updated_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(learner_id, objective_id, curriculum_digest) DO UPDATE SET
-      curriculum_package_id = excluded.curriculum_package_id,
-      curriculum_content_version = excluded.curriculum_content_version,
-      state = excluded.state, last_revision = excluded.last_revision, updated_at_ms = excluded.updated_at_ms`)
-      .run(learnerId, event.objectiveId, index.packageId, index.contentVersion, index.digest,
-        event.nextState, next, event.occurredAtMs);
-    return next;
-  });
+  const session = getOwnedSession(db, context, event.sessionId);
+  if (session.state !== 'active' || event.occurredAtMs < session.startedAtMs || event.occurredAtMs >= session.expiresAtMs) {
+    throw new ProgressError('SESSION_NOT_ACTIVE');
+  }
+  if (session.curriculumDigest !== index.digest || session.curriculumPackageId !== index.packageId
+    || session.curriculumContentVersion !== index.contentVersion) throw new ProgressError('INVALID_EVENT');
+  if (session.objectiveId !== null && session.objectiveId !== event.objectiveId) {
+    throw new ProgressError('INVALID_EVENT');
+  }
+  index.scope({ subjectId: event.subjectId, chapterId: session.chapterId,
+    topicId: session.topicId, objectiveId: event.objectiveId });
+  const row = db.prepare('SELECT revision FROM learner_revisions WHERE learner_id = ?').get(learnerId);
+  const revision = Number(row?.revision);
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new ProgressError('INVALID_EVENT');
+  if (revision !== event.expectedRevision) throw new ProgressError('STALE_REVISION');
+  if (revision === Number.MAX_SAFE_INTEGER) throw new ProgressError('REVISION_OVERFLOW');
+  const next = revision + 1;
+  db.prepare('UPDATE learner_revisions SET revision = ? WHERE learner_id = ?').run(next, learnerId);
+  db.prepare(`INSERT INTO objective_progress(learner_id, objective_id, curriculum_package_id,
+    curriculum_content_version, curriculum_digest, state, last_revision, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(learner_id, objective_id, curriculum_digest) DO UPDATE SET
+    curriculum_package_id = excluded.curriculum_package_id,
+    curriculum_content_version = excluded.curriculum_content_version,
+    state = excluded.state, last_revision = excluded.last_revision, updated_at_ms = excluded.updated_at_ms`)
+    .run(learnerId, event.objectiveId, index.packageId, index.contentVersion, index.digest,
+      event.nextState, next, event.occurredAtMs);
+  return next;
 }
 
 export function getOwnedProgress(db: StudentDatabase, context: AuthorizedLearnerContext, curriculumDigest: string) {

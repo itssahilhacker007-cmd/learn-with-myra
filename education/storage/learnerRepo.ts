@@ -84,6 +84,16 @@ export function exportAuthorizedLearner(db: StudentDatabase, context: Authorized
       .all(profile.learnerId),
     progress: db.prepare('SELECT objective_id, curriculum_package_id, curriculum_content_version, curriculum_digest, state, last_revision, updated_at_ms FROM objective_progress WHERE learner_id = ? ORDER BY objective_id, curriculum_digest')
       .all(profile.learnerId),
+    questionIssues: db.prepare('SELECT issue_id, session_id, question_id, objective_id, answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms FROM question_issues WHERE learner_id = ? ORDER BY issued_at_ms, issue_id')
+      .all(profile.learnerId),
+    assessmentAttempts: db.prepare('SELECT attempt_id, session_id, issue_id, answer_kind, correct, feedback_code, assessment_rule_version, submitted_at_ms, progress_revision FROM assessment_attempts WHERE learner_id = ? ORDER BY submitted_at_ms, attempt_id')
+      .all(profile.learnerId),
+    activityRuns: db.prepare('SELECT run_id, session_id, activity_id, game_id, curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms FROM activity_runs WHERE learner_id = ? ORDER BY started_at_ms, run_id')
+      .all(profile.learnerId),
+    activityCompletions: db.prepare('SELECT run_id, completed_at_ms, activity_rule_version, score_earned, score_possible, progress_revision FROM activity_completions WHERE learner_id = ? ORDER BY completed_at_ms, run_id')
+      .all(profile.learnerId),
+    retryResults: db.prepare('SELECT operation, resource_id, client_request_id, state, response_status, response_json, created_at_ms, expires_at_ms FROM idempotency_ledger WHERE learner_id = ? ORDER BY created_at_ms, operation, resource_id')
+      .all(profile.learnerId),
   };
 }
 
