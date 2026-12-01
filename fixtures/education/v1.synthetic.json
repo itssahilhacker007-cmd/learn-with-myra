@@ -209,6 +209,7 @@
   },
   "questionDelivery": {
     "questionId": "demo:question:sample-choice",
+    "questionIssueId": "issue:00000000-0000-4000-8000-000000000105",
     "objectiveId": "demo:objective:compare-parts",
     "prompt": "Choose the picture with the larger colored area in this synthetic example.",
     "answerKind": "choice",
@@ -273,6 +274,7 @@
   },
   "answerRequest": {
     "questionId": "demo:question:sample-choice",
+    "questionIssueId": "issue:00000000-0000-4000-8000-000000000105",
     "answer": { "kind": "choice", "optionId": "b" },
     "clientRequestId": "00000000-0000-4000-8000-000000000104"
   },

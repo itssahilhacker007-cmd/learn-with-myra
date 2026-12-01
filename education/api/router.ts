@@ -1,0 +1,28 @@
+import express, { Router } from 'express';
+import type { EducationApiServices } from './types';
+import { resolveLearner } from './context';
+import { catalogRoutes } from './catalogRoutes';
+import { sessionRoutes } from './sessionRoutes';
+import { teachingRoutes } from './teachingRoutes';
+import { assessmentRoutes } from './assessmentRoutes';
+import { educationError } from './errors';
+
+export function educationRouter(services: EducationApiServices,
+  track: (controller: AbortController) => void, release: (controller: AbortController) => void): Router {
+  const router = Router();
+  router.use(express.json({ limit: '8kb', strict: true }));
+  router.use((req, res, next) => {
+    if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+      res.status(415).json({ error: { code: 'INVALID_REQUEST', message: 'JSON is required.' } });
+      return;
+    }
+    next();
+  });
+  router.use(resolveLearner(services));
+  router.use(catalogRoutes(services));
+  router.use(sessionRoutes(services));
+  router.use(teachingRoutes(services, track, release));
+  router.use(assessmentRoutes(services));
+  router.use(educationError);
+  return router;
+}

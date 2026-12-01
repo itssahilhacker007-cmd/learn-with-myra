@@ -7,7 +7,7 @@ import type { BackendTeachingContext } from '../curriculum/types';
 import type { TeachingRequest } from '../teaching/types';
 import { completeActivityInTransaction, isCompleteActivityResponse, startActivity,
   type ActivityCatalog, type SyntheticActivityOutcome } from './activityRepo';
-import { isSubmitAnswerResponse, recordAssessmentInTransaction,
+import { isSubmitAnswerResponse, issueIdForTrustedOutcome, recordAssessmentInTransaction,
   type SyntheticAssessmentOutcome } from './assessmentRepo';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './identity';
 import { finishInTransaction, reserveInTransaction, type LedgerConfig,
@@ -137,8 +137,9 @@ export class LearningService {
   }
 
   recordValidatedAnswer(context: AuthorizedLearnerContext, catalog: QuestionCatalog, sessionId: string,
-    request: SubmitAnswerRequest, outcome: SyntheticAssessmentOutcome): SubmitAnswerResponse {
-    return this.recordAssessedAnswer(context, catalog, sessionId, request, () => outcome);
+    request: Omit<SubmitAnswerRequest, 'questionIssueId'>, outcome: SyntheticAssessmentOutcome): SubmitAnswerResponse {
+    return this.recordAssessedAnswer(context, catalog, sessionId,
+      { ...request, questionIssueId: issueIdForTrustedOutcome(this.db, context, outcome) }, () => outcome);
   }
 
   /** Runs a trusted, synchronous assessment decision only for a new idempotency reservation. */
@@ -149,12 +150,13 @@ export class LearningService {
     return writeTransaction(this.db, () => {
       const nowMs = this.clock();
       const reservation = reserveInTransaction(this.db, context, this.ledger, key,
-        { questionId: request.questionId, answer: request.answer }, nowMs, isSubmitAnswerResponse);
+        { questionId: request.questionId, questionIssueId: request.questionIssueId, answer: request.answer },
+        nowMs, isSubmitAnswerResponse);
       if (reservation.kind === 'busy') throw new LearningServiceError('BUSY');
       if (reservation.kind === 'replay') return reservation.response;
       const outcome = decide(nowMs);
       const response = recordAssessmentInTransaction(this.db, context, catalog, sessionId,
-        request.questionId, request.answer, outcome, nowMs);
+        request.questionId, request.questionIssueId, request.answer, outcome, nowMs);
       finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
         nowMs, 200, response, isSubmitAnswerResponse);
       return response;
@@ -226,6 +228,7 @@ export class LearningService {
       // Every external or asynchronous operation runs after the reservation commits.
       if (this.db.isTransaction) throw new LearningServiceError('INFERENCE_FAILED');
       const result = await teacher.teach({ backend, request, signal });
+      if (signal?.aborted) throw new LearningServiceError('INFERENCE_FAILED');
       const response = result.response;
       if (!isTeachingResponse(response) || response.sessionId !== sessionId || response.turnId !== turnId
         || response.topicId !== session.topicId || response.requestedLanguage !== session.requestedLanguage
@@ -234,6 +237,7 @@ export class LearningService {
         throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       }
       writeTransaction(this.db, () => {
+        if (signal?.aborted) throw new LearningServiceError('INFERENCE_FAILED');
         const nowMs = this.clock();
         requireActiveCurriculumSession(this.db, context, sessionId, index, nowMs);
         const currentIssues = activeIssueIds(this.db, context, sessionId, nowMs);
@@ -258,5 +262,12 @@ export class LearningService {
       if (error instanceof LearningServiceError) throw error;
       throw new LearningServiceError('INFERENCE_FAILED');
     }
+  }
+
+  /** The explicit action contract has no client retry key; each invocation has an internal lease. */
+  handleExplicitTeachingAction(context: AuthorizedLearnerContext, index: CurriculumIndex, teacher: Teacher,
+    sessionId: string, request: TeachingRequest, policy: TeachingPolicy,
+    signal?: AbortSignal): Promise<TeachingResponse> {
+    return this.handleTeachingMessage(context, index, teacher, sessionId, randomUUID(), request, policy, signal);
   }
 }
