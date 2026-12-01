@@ -13,7 +13,12 @@ export class AssessmentError extends Error {
   constructor(readonly code: 'INVALID_OUTCOME' | 'ANSWER_KIND_MISMATCH' | 'INVALID_ASSESSMENT') { super(code); }
 }
 
-const issued = new WeakMap<object, { db: StudentDatabase; learnerId: string; questionId: QuestionId; answer: string }>();
+interface OutcomeBinding {
+  db: StudentDatabase; learnerId: string; issueId: string; sessionId: string; questionId: QuestionId;
+  objectiveId: string; packageId: string; contentVersion: string; digest: string;
+  ruleVersion: string; answerKind: StudentAnswer['kind']; answer: string;
+}
+const issued = new WeakMap<object, OutcomeBinding>();
 const outcomeBrand: unique symbol = Symbol('synthetic-assessment-policy');
 export interface SyntheticAssessmentResult {
   correct: boolean; feedbackCode: string; feedback: string; hintLevel?: 1 | 2 | 3;
@@ -25,15 +30,28 @@ export interface SyntheticAssessmentOutcome extends Readonly<SyntheticAssessment
 
 /** Backend test policy issues an outcome for one exact answer; raw answer is not persisted. */
 export function authorizeSyntheticAssessmentOutcome(db: StudentDatabase, context: AuthorizedLearnerContext,
-  questionId: QuestionId, answer: StudentAnswer, result: SyntheticAssessmentResult): SyntheticAssessmentOutcome {
+  catalog: QuestionCatalog, sessionId: string, questionId: QuestionId, answer: StudentAnswer,
+  result: SyntheticAssessmentResult, nowMs: number): SyntheticAssessmentOutcome {
   const learnerId = requireAuthorizedLearner(db, context);
+  const session = requireActiveCurriculumSession(db, context, sessionId, catalog.index, nowMs);
+  const entry = catalog.get(questionId);
+  const issue = getCurrentOwnedIssue(db, context, sessionId, questionId, nowMs);
+  if (issue.curriculumDigest !== catalog.index.digest || issue.assessmentRuleVersion !== entry.assessmentRuleVersion
+    || issue.objectiveId !== entry.delivery.objectiveId || issue.answerKind !== entry.delivery.answerKind
+    || (session.objectiveId !== null && session.objectiveId !== issue.objectiveId)
+    || !validAnswerForQuestion(entry.delivery, answer)) throw new AssessmentError('INVALID_OUTCOME');
+  catalog.index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
+    topicId: session.topicId, objectiveId: issue.objectiveId });
   if (typeof result.correct !== 'boolean' || !/^[a-z0-9._-]{1,64}$/.test(result.feedbackCode)
     || typeof result.feedback !== 'string' || !result.feedback.trim() || result.feedback.length > 500
     || (result.hintLevel !== undefined && ![1, 2, 3].includes(result.hintLevel))) {
     throw new AssessmentError('INVALID_OUTCOME');
   }
   const outcome = Object.freeze({ ...result, [outcomeBrand]: true as const });
-  issued.set(outcome, { db, learnerId, questionId, answer: canonicalPayload(answer) });
+  issued.set(outcome, { db, learnerId, issueId: issue.issueId, sessionId, questionId,
+    objectiveId: issue.objectiveId, packageId: catalog.index.packageId,
+    contentVersion: catalog.index.contentVersion, digest: catalog.index.digest,
+    ruleVersion: issue.assessmentRuleVersion, answerKind: issue.answerKind, answer: canonicalPayload(answer) });
   return outcome;
 }
 
@@ -45,13 +63,18 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
   const learnerId = requireAuthorizedLearner(db, context);
   const authorization = outcome && typeof outcome === 'object' ? issued.get(outcome) : undefined;
   if (authorization?.db !== db || authorization.learnerId !== learnerId
-    || authorization.questionId !== questionId || authorization.answer !== canonicalPayload(answer)) {
+    || authorization.sessionId !== sessionId || authorization.questionId !== questionId
+    || authorization.answer !== canonicalPayload(answer)) {
     throw new AssessmentError('INVALID_OUTCOME');
   }
   const index: CurriculumIndex = catalog.index;
   const session = requireActiveCurriculumSession(db, context, sessionId, index, nowMs);
   const entry = catalog.get(questionId);
   const issue = getCurrentOwnedIssue(db, context, sessionId, questionId, nowMs);
+  if (authorization.issueId !== issue.issueId || authorization.objectiveId !== issue.objectiveId
+    || authorization.packageId !== index.packageId || authorization.contentVersion !== index.contentVersion
+    || authorization.digest !== index.digest || authorization.ruleVersion !== issue.assessmentRuleVersion
+    || authorization.answerKind !== issue.answerKind) throw new AssessmentError('INVALID_OUTCOME');
   if (issue.curriculumDigest !== index.digest || issue.assessmentRuleVersion !== entry.assessmentRuleVersion
     || issue.objectiveId !== entry.delivery.objectiveId || issue.answerKind !== entry.delivery.answerKind
     || !validAnswerForQuestion(entry.delivery, answer)) throw new AssessmentError('ANSWER_KIND_MISMATCH');

@@ -17,7 +17,7 @@ const policy: Pick<BackendTeachingContext,
   'subjectId' | 'learning' | 'assessment' | 'assetCandidates' | 'activityCandidates'> = {
   subjectId: 'demo:subject:science',
   learning: { lastAnswer: 'unknown', hintsUsed: 0, difficulty: 1 },
-  assessment: { protected: true }, assetCandidates: [], activityCandidates: [],
+  assessment: { protected: false }, assetCandidates: [], activityCandidates: [],
 };
 
 function response(backend: BackendTeachingContext): TeachingResponse {
@@ -28,13 +28,13 @@ function response(backend: BackendTeachingContext): TeachingResponse {
     explanationReview: 'system_fallback', verifiedRefs: [] };
 }
 
-test('mocked inference runs outside SQLite transaction, preserves protected context and replays exactly', async () =>
+test('mocked inference runs outside SQLite transaction and replays exactly without assessment protection', async () =>
   withSyntheticLearningDatabase(async ({ db, learners, index, dir }) => {
     let calls = 0;
     const teacher = { async teach(input: { backend: BackendTeachingContext; request: TeachingRequest }) {
       calls++;
       assert.equal(db.isTransaction, false);
-      assert.equal(input.backend.assessment.protected, true);
+      assert.equal(input.backend.assessment.protected, false);
       assert.equal(input.backend.session.topicId, 'demo:topic:lamp-globe-model');
       assert.equal(input.request.studentMessage, request.studentMessage);
       return { response: response(input.backend) };
@@ -97,6 +97,91 @@ test('an active issued question forces protected teaching even if the caller fla
     const relaxed = { ...policy, assessment: { protected: false } };
     await service.handleTeachingMessage(learners[0].context, index, teacher,
       learners[0].sessionId, REQUEST_IDS.first, request, relaxed);
+  }));
+
+test('a question issued during unrestricted inference withholds the generated response', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    let release: ((value: { response: TeachingResponse }) => void) | undefined;
+    const teacher = { teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, false);
+      assert.equal(db.isTransaction, false);
+      return new Promise<{ response: TeachingResponse }>((resolve) => {
+        release = () => resolve({ response: { ...response(input.backend), explanation: 'synthetic-answer-marker' } });
+      });
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const pending = service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, policy);
+    service.issueAuthorizedQuestion(learners[0].context, syntheticQuestionCatalog(index),
+      learners[0].sessionId, 'demo:question:lamp-choice', 5_000);
+    release?.({ response: {} as TeachingResponse });
+    await assert.rejects(pending, /INVALID_TEACHING_RESPONSE/);
+    const stored = db.prepare('SELECT state, response_json FROM idempotency_ledger').get();
+    assert.equal(stored?.state, 'failed');
+    assert.doesNotMatch(String(stored?.response_json), /synthetic-answer-marker|marked-side/);
+  }));
+
+test('a backend protection policy change during inference withholds the earlier response', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    let release: ((value: { response: TeachingResponse }) => void) | undefined;
+    const mutablePolicy = { ...policy, assessment: { protected: false } };
+    const teacher = { teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, false);
+      return new Promise<{ response: TeachingResponse }>((resolve) => {
+        release = () => resolve({ response: response(input.backend) });
+      });
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const pending = service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, mutablePolicy);
+    mutablePolicy.assessment.protected = true;
+    release?.({ response: {} as TeachingResponse });
+    await assert.rejects(pending, /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
+  }));
+
+test('a newly active assessment withholds earlier unrestricted replay and preserves its ledger result', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    let calls = 0;
+    const teacher = { async teach(input: { backend: BackendTeachingContext }) {
+      calls++;
+      return { response: response(input.backend) };
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const first = await service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, policy);
+    service.issueAuthorizedQuestion(learners[0].context, syntheticQuestionCatalog(index),
+      learners[0].sessionId, 'demo:question:lamp-choice', 5_000);
+    await assert.rejects(() => service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, policy), /INVALID_TEACHING_RESPONSE/);
+    await assert.rejects(() => service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, { ...request, studentMessage: 'different fictional question' }, policy),
+    /CONFLICT/);
+    assert.equal(calls, 1);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'completed');
+    assert.equal(JSON.parse(String(db.prepare('SELECT response_json FROM idempotency_ledger').get()?.response_json)).turnId,
+      first.turnId);
+  }));
+
+test('a different active issue cannot inherit replay of an earlier protected response', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    let now = 1_500;
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => now);
+    const catalog = syntheticQuestionCatalog(index);
+    service.issueAuthorizedQuestion(learners[0].context, catalog,
+      learners[0].sessionId, 'demo:question:lamp-choice', 500);
+    const teacher = { async teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, true);
+      return { response: { ...response(input.backend), explanation: 'Use the steps, without an answer key.' } };
+    } };
+    await service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, policy);
+    now = 2_000;
+    service.issueAuthorizedQuestion(learners[0].context, catalog,
+      learners[0].sessionId, 'demo:question:lamp-text', 5_000);
+    await assert.rejects(() => service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].sessionId, REQUEST_IDS.first, request, policy), /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'completed');
   }));
 
 test('expired lease can recover; stale inference cannot overwrite the current result', async () =>

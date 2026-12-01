@@ -89,7 +89,9 @@ export function startActivity(db: StudentDatabase, context: AuthorizedLearnerCon
     activityId, gameId: entry.game.gameId, questions: structuredClone(Array.from(entry.questions)), state: 'active' };
 }
 
-const issued = new WeakMap<object, { db: StudentDatabase; learnerId: string; runId: string; request: string }>();
+const issued = new WeakMap<object, { db: StudentDatabase; learnerId: string; runId: string;
+  sessionId: string; activityId: ActivityId; gameId: string; digest: string;
+  ruleVersion: string; request: string }>();
 const outcomeBrand: unique symbol = Symbol('synthetic-activity-policy');
 export interface SyntheticActivityResult {
   completion: 'complete' | 'incomplete'; feedback: string; remainingQuestionIds: readonly string[];
@@ -98,8 +100,15 @@ export interface SyntheticActivityResult {
 export interface SyntheticActivityOutcome extends Readonly<SyntheticActivityResult> { readonly [outcomeBrand]: true }
 
 export function authorizeSyntheticActivityOutcome(db: StudentDatabase, context: AuthorizedLearnerContext,
-  runId: string, request: CompleteActivityRequest, result: SyntheticActivityResult): SyntheticActivityOutcome {
+  catalog: ActivityCatalog, runId: string, request: CompleteActivityRequest,
+  result: SyntheticActivityResult, nowMs: number): SyntheticActivityOutcome {
   const learnerId = requireAuthorizedLearner(db, context);
+  const run = getOwnedRun(db, context, runId);
+  if (run.state !== 'active') throw new ActivityError('RUN_NOT_ACTIVE');
+  requireActiveCurriculumSession(db, context, run.sessionId, catalog.index, nowMs);
+  const entry = catalog.get(run.activityId);
+  if (run.gameId !== entry.game.gameId || run.curriculumDigest !== catalog.index.digest
+    || run.activityRuleVersion !== entry.activityRuleVersion) throw new ActivityError('INVALID_ACTIVITY');
   if (result.completion !== request.completion || typeof result.feedback !== 'string'
     || !result.feedback.trim() || result.feedback.length > 500 || !Array.isArray(result.remainingQuestionIds)
     || result.remainingQuestionIds.length > 20 || result.remainingQuestionIds.some((id) => typeof id !== 'string')
@@ -111,7 +120,8 @@ export function authorizeSyntheticActivityOutcome(db: StudentDatabase, context: 
   }
   const outcome = Object.freeze({ ...result, remainingQuestionIds: Object.freeze([...result.remainingQuestionIds]),
     ...(result.score ? { score: Object.freeze({ ...result.score }) } : {}), [outcomeBrand]: true as const });
-  issued.set(outcome, { db, learnerId, runId,
+  issued.set(outcome, { db, learnerId, runId, sessionId: run.sessionId, activityId: run.activityId,
+    gameId: run.gameId, digest: run.curriculumDigest, ruleVersion: run.activityRuleVersion,
     request: canonicalPayload({ completion: request.completion, responses: request.responses }) });
   return outcome;
 }
@@ -128,6 +138,9 @@ export function completeActivityInTransaction(db: StudentDatabase, context: Auth
     throw new ActivityError('INVALID_OUTCOME');
   }
   const run = getOwnedRun(db, context, runId);
+  if (authorization.sessionId !== run.sessionId || authorization.activityId !== run.activityId
+    || authorization.gameId !== run.gameId || authorization.digest !== run.curriculumDigest
+    || authorization.ruleVersion !== run.activityRuleVersion) throw new ActivityError('INVALID_OUTCOME');
   if (run.state === 'completed') throw new ActivityError('ACTIVITY_ALREADY_COMPLETED');
   if (run.state !== 'active') throw new ActivityError('RUN_NOT_ACTIVE');
   const session = requireActiveCurriculumSession(db, context, run.sessionId, catalog.index, nowMs);

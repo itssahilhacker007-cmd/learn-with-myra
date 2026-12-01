@@ -9,7 +9,7 @@ import { completeActivityInTransaction, isCompleteActivityResponse, startActivit
   type ActivityCatalog, type SyntheticActivityOutcome } from './activityRepo';
 import { isSubmitAnswerResponse, recordAssessmentInTransaction,
   type SyntheticAssessmentOutcome } from './assessmentRepo';
-import type { AuthorizedLearnerContext } from './identity';
+import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './identity';
 import { finishInTransaction, reserveInTransaction, type LedgerConfig,
   type LedgerKey, type Reservation } from './idempotencyRepo';
 import { issueQuestion, type QuestionCatalog, requireActiveCurriculumSession } from './questionRepo';
@@ -113,6 +113,14 @@ function referencesBelongToIndex(index: CurriculumIndex, topicId: string,
   }));
 }
 
+function activeIssueIds(db: StudentDatabase, context: AuthorizedLearnerContext,
+  sessionId: string, nowMs: number): string[] {
+  const learnerId = requireAuthorizedLearner(db, context);
+  return (db.prepare(`SELECT issue_id FROM question_issues WHERE learner_id = ? AND session_id = ?
+    AND state = 'issued' AND issued_at_ms <= ? AND expires_at_ms > ? ORDER BY issue_id`)
+    .all(learnerId, sessionId, nowMs, nowMs) as Array<{ issue_id: string }>).map((row) => row.issue_id);
+}
+
 /** Internal synchronous orchestration and short inference reservation/finalization. */
 export class LearningService {
   constructor(private readonly db: StudentDatabase, private readonly ledger: LedgerConfig,
@@ -171,20 +179,28 @@ export class LearningService {
     const key: LedgerKey = { operation: 'teaching_message', resourceId: sessionId, clientRequestId };
     const payload = { message: request.studentMessage, purpose: request.purpose,
       conceptId: request.conceptId ?? null, objectiveId: request.objectiveId ?? null, scope: request.scope };
-    const reservation = writeTransaction(this.db, () => {
+    const { reservation, initialIssueIds, initialPolicyProtected } = writeTransaction(this.db, () => {
+      const nowMs = this.clock();
+      const policyProtected = policy.assessment.protected;
+      if (typeof policyProtected !== 'boolean') throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+      const currentIssues = activeIssueIds(this.db, context, sessionId, nowMs);
       const value = reserveInTransaction(this.db, context, this.ledger, key, payload,
-        this.clock(), isTeachingLedgerResponse);
+        nowMs, isTeachingLedgerResponse);
       if (value.kind === 'reserved') {
-        const session = requireActiveCurriculumSession(this.db, context, sessionId, index, this.clock());
+        const session = requireActiveCurriculumSession(this.db, context, sessionId, index, nowMs);
         index.scope({ subjectId: policy.subjectId, chapterId: session.chapterId,
           topicId: session.topicId, conceptId: request.conceptId, objectiveId: request.objectiveId });
         if (session.objectiveId !== null && request.objectiveId !== undefined
           && session.objectiveId !== request.objectiveId) throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       }
-      return value;
+      return { reservation: value, initialIssueIds: currentIssues, initialPolicyProtected: policyProtected };
     });
     if (reservation.kind === 'busy') throw new LearningServiceError('BUSY');
     if (reservation.kind === 'replay') {
+      // The ledger result is immutable. Current assessment restrictions may withhold its delivery.
+      if (policy.assessment.protected || initialIssueIds.length > 0) {
+        throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+      }
       if (reservation.status >= 400 || !isTeachingResponse(reservation.response)) {
         throw new LearningServiceError('INFERENCE_FAILED');
       }
@@ -193,11 +209,8 @@ export class LearningService {
     try {
       const session = requireActiveCurriculumSession(this.db, context, sessionId, index, this.clock());
       const turnId = `turn:${randomUUID()}` as const;
-      const outstandingIssue = this.db.prepare(`SELECT 1 FROM question_issues WHERE learner_id = ?
-        AND session_id = ? AND state = 'issued' AND expires_at_ms > ? LIMIT 1`)
-        .get(session.learnerId, sessionId, this.clock());
       const backend: BackendTeachingContext = {
-        ...policy, assessment: { protected: policy.assessment.protected || !!outstandingIssue },
+        ...policy, assessment: { protected: initialPolicyProtected || initialIssueIds.length > 0 },
         chapterId: session.chapterId, turnId,
         session: { sessionId: session.sessionId as BackendTeachingContext['session']['sessionId'],
           topicId: session.topicId, requestedLanguage: session.requestedLanguage,
@@ -214,9 +227,16 @@ export class LearningService {
         throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       }
       writeTransaction(this.db, () => {
-        requireActiveCurriculumSession(this.db, context, sessionId, index, this.clock());
+        const nowMs = this.clock();
+        requireActiveCurriculumSession(this.db, context, sessionId, index, nowMs);
+        const currentIssues = activeIssueIds(this.db, context, sessionId, nowMs);
+        if (policy.assessment.protected !== initialPolicyProtected
+          || currentIssues.length !== initialIssueIds.length
+          || currentIssues.some((id, position) => id !== initialIssueIds[position])) {
+          throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+        }
         finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
-          this.clock(), 200, response, isTeachingLedgerResponse);
+          nowMs, 200, response, isTeachingLedgerResponse);
       });
       return response;
     } catch (error) {

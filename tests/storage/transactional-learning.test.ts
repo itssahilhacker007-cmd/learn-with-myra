@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { authorizeSyntheticAssessmentOutcome } from '../../education/storage/assessmentRepo';
-import { authorizeSyntheticActivityOutcome, getOwnedRun } from '../../education/storage/activityRepo';
+import { ActivityCatalog, authorizeSyntheticActivityOutcome, getOwnedRun } from '../../education/storage/activityRepo';
 import { authorizeSyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
 import { QuestionCatalog, getCurrentOwnedIssue } from '../../education/storage/questionRepo';
 import { LearningService } from '../../education/storage/learningService';
 import { deleteAuthorizedLearner, exportAuthorizedLearner, readAuthorizedLearner } from '../../education/storage/learnerRepo';
+import { SyntheticIdentityResolver } from '../../education/storage/identity';
+import { openStudentDatabase } from '../../education/storage/sqlite';
+import { SYNTHETIC_STORAGE_SECRET } from '../../fixtures/education/storage.synthetic';
 import { ANSWER_REQUEST, ACTIVITY_REQUEST, CHOICE_ANSWER, REQUEST_IDS, SYNTHETIC_LEDGER,
   alternateSyntheticIndex, syntheticActivityCatalog, syntheticQuestionCatalog,
   withSyntheticLearningDatabase } from '../../fixtures/education/learning-services.synthetic';
@@ -62,12 +65,9 @@ test('question delivery rejects extra scoring material and unsupported answer sh
     service.issueAuthorizedQuestion(learners[0].context, catalog,
       learners[0].sessionId, 'demo:question:lamp-choice', 5_000);
     const answer = { kind: 'choice' as const, optionId: 'unknown-option' };
-    const outcome = authorizeSyntheticAssessmentOutcome(db, learners[0].context,
-      'demo:question:lamp-choice', answer, { correct: false, feedbackCode: 'synthetic', feedback: 'Try again.' });
-    assert.throws(() => service.recordValidatedAnswer(learners[0].context, catalog,
-      learners[0].sessionId,
-      { questionId: 'demo:question:lamp-choice', answer, clientRequestId: REQUEST_IDS.first }, outcome),
-    /ANSWER_KIND_MISMATCH/);
+    assert.throws(() => authorizeSyntheticAssessmentOutcome(db, learners[0].context,
+      catalog, learners[0].sessionId, 'demo:question:lamp-choice', answer,
+      { correct: false, feedbackCode: 'synthetic', feedback: 'Try again.' }, 1_500), /INVALID_OUTCOME/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
   }));
 
@@ -80,9 +80,9 @@ test('backend-authorized assessment persists only outcome metadata and replays w
       sessionId: one.sessionId, subjectId: 'demo:subject:science',
       objectiveId: 'demo:objective:describe-light', nextState: 'practiced',
       expectedRevision: 0, occurredAtMs: 1_500 });
-    const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, ANSWER_REQUEST.questionId,
+    const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId,
       CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic-correct',
-        feedback: 'Good work in the fictional model.', progressEvent: progress });
+        feedback: 'Good work in the fictional model.', progressEvent: progress }, 1_500);
     const first = service.recordValidatedAnswer(one.context, catalog, one.sessionId, ANSWER_REQUEST, outcome);
     assert.equal(first.correct, true);
     assert.equal(first.progressRevision, 1);
@@ -106,15 +106,14 @@ test('answer kind, rule version, issue lifetime and unissued outcomes fail close
     const one = learners[0]; const catalog = syntheticQuestionCatalog(index);
     service.issueAuthorizedQuestion(one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId, 500);
     const wrongKind = { kind: 'text' as const, text: 'fictional observation' };
-    const wrongKindOutcome = authorizeSyntheticAssessmentOutcome(db, one.context,
-      ANSWER_REQUEST.questionId, wrongKind, { correct: false, feedbackCode: 'synthetic-incorrect', feedback: 'Try again.' });
-    assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
-      { ...ANSWER_REQUEST, answer: wrongKind }, wrongKindOutcome), /ANSWER_KIND_MISMATCH/);
-    const fakeOutcome = { correct: true, feedbackCode: 'synthetic', feedback: 'fake' } as typeof wrongKindOutcome;
+    assert.throws(() => authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, wrongKind,
+      { correct: false, feedbackCode: 'synthetic-incorrect', feedback: 'Try again.' }, 1_500), /INVALID_OUTCOME/);
+    const fakeOutcome = { correct: true, feedbackCode: 'synthetic', feedback: 'fake' } as ReturnType<typeof authorizeSyntheticAssessmentOutcome>;
     assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
       ANSWER_REQUEST, fakeOutcome), /INVALID_OUTCOME/);
-    const validOutcome = authorizeSyntheticAssessmentOutcome(db, one.context,
-      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' });
+    const validOutcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
     const changedRule = new QuestionCatalog(index, [{ subjectId: 'demo:subject:science',
       assessmentRuleVersion: 'synthetic-2', delivery: catalog.get(ANSWER_REQUEST.questionId).delivery }]);
     assert.throws(() => service.recordValidatedAnswer(one.context, changedRule,
@@ -141,7 +140,8 @@ test('text and arrangement answer kinds use the same protected attempt path', as
     for (const input of inputs) {
       service.issueAuthorizedQuestion(input.learner.context, catalog, input.sessionId, input.questionId, 5_000);
       const outcome = authorizeSyntheticAssessmentOutcome(db, input.learner.context,
-        input.questionId, input.answer, { correct: false, feedbackCode: 'synthetic-attempt', feedback: 'Keep practicing.' });
+        catalog, input.sessionId, input.questionId, input.answer,
+        { correct: false, feedbackCode: 'synthetic-attempt', feedback: 'Keep practicing.' }, 1_500);
       const response = service.recordValidatedAnswer(input.learner.context, catalog, input.sessionId,
         { questionId: input.questionId, answer: input.answer, clientRequestId: REQUEST_IDS.third }, outcome);
       assert.equal(response.correct, false);
@@ -159,23 +159,101 @@ test('an outcome cannot credit another owned session in the same curriculum', as
       sessionId: one.topicWideSessionId, subjectId: 'demo:subject:science',
       objectiveId: 'demo:objective:describe-light', nextState: 'practiced',
       expectedRevision: 0, occurredAtMs: 1_500 });
-    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, ANSWER_REQUEST.questionId,
+    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, questions, one.sessionId, ANSWER_REQUEST.questionId,
       CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.',
-        progressEvent: foreignSessionProgress });
+        progressEvent: foreignSessionProgress }, 1_500);
     assert.throws(() => service.recordValidatedAnswer(one.context, questions,
       one.sessionId, ANSWER_REQUEST, assessment), /INVALID_OUTCOME/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
     assert.equal(db.prepare('SELECT state FROM question_issues').get()?.state, 'issued');
     const activities = syntheticActivityCatalog(index);
     const run = service.startAuthorizedActivity(one.context, activities, one.sessionId, 'demo:activity:lamp-marks');
-    const completion = authorizeSyntheticActivityOutcome(db, one.context, run.activityRunId, ACTIVITY_REQUEST,
+    const completion = authorizeSyntheticActivityOutcome(db, one.context, activities, run.activityRunId, ACTIVITY_REQUEST,
       { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [],
-        score: { earned: 1, possible: 1 }, progressEvent: foreignSessionProgress });
+        score: { earned: 1, possible: 1 }, progressEvent: foreignSessionProgress }, 1_500);
     assert.throws(() => service.recordActivityCompletion(one.context, activities,
       run.activityRunId, ACTIVITY_REQUEST, completion), /INVALID_OUTCOME/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions').get()?.n, 0);
     assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
     assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 0);
+  }));
+
+test('assessment outcome binds one issue; a later issue needs a fresh policy decision', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    let now = 1_500;
+    const one = learners[0]; const catalog = syntheticQuestionCatalog(index);
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => now);
+    service.issueAuthorizedQuestion(one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId, 500);
+    const firstIssue = getCurrentOwnedIssue(db, one.context, one.sessionId, ANSWER_REQUEST.questionId, now).issueId;
+    const oldOutcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Old.' }, now);
+    now = 2_000;
+    service.issueAuthorizedQuestion(one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId, 5_000);
+    assert.notEqual(getCurrentOwnedIssue(db, one.context, one.sessionId, ANSWER_REQUEST.questionId, now).issueId, firstIssue);
+    assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
+      ANSWER_REQUEST, oldOutcome), /INVALID_OUTCOME/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 0);
+    assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
+    const fresh = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Fresh.' }, now);
+    const accepted = service.recordValidatedAnswer(one.context, catalog, one.sessionId, ANSWER_REQUEST, fresh);
+    assert.deepEqual(service.recordValidatedAnswer(one.context, catalog, one.sessionId, ANSWER_REQUEST, oldOutcome), accepted);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 1);
+  }));
+
+test('assessment outcome rejects cross-session, changed rule, changed curriculum and mutated answer', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const one = learners[0]; const catalog = syntheticQuestionCatalog(index);
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    service.issueAuthorizedQuestion(one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId, 5_000);
+    service.issueAuthorizedQuestion(one.context, catalog, one.topicWideSessionId, ANSWER_REQUEST.questionId, 5_000);
+    const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
+    assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.topicWideSessionId,
+      ANSWER_REQUEST, outcome), /INVALID_OUTCOME/);
+    const changedRule = new QuestionCatalog(index, [{ ...catalog.get(ANSWER_REQUEST.questionId),
+      assessmentRuleVersion: 'synthetic-2' }]);
+    assert.throws(() => authorizeSyntheticAssessmentOutcome(db, one.context, changedRule, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500),
+    /INVALID_OUTCOME/);
+    assert.throws(() => authorizeSyntheticAssessmentOutcome(db, one.context,
+      syntheticQuestionCatalog(alternateSyntheticIndex()), one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER,
+      { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500));
+    const arrangement = syntheticQuestionCatalog(index); const two = learners[1];
+    service.issueAuthorizedQuestion(two.context, arrangement, two.sessionId, 'demo:question:card-order', 5_000);
+    const answer = { kind: 'arrangement' as const, itemIds: ['card-a', 'card-b'] };
+    const arrangementOutcome = authorizeSyntheticAssessmentOutcome(db, two.context, arrangement, two.sessionId,
+      'demo:question:card-order', answer,
+      { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
+    answer.itemIds.reverse();
+    assert.throws(() => service.recordValidatedAnswer(two.context, arrangement, two.sessionId,
+      { questionId: 'demo:question:card-order', answer, clientRequestId: REQUEST_IDS.third }, arrangementOutcome),
+    /INVALID_OUTCOME/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 0);
+    assert.equal(getOwnedProgress(db, one.context, index.digest).revision, 0);
+  }));
+
+test('assessment outcome cannot move to another learner or reopened database instance', async () =>
+  withSyntheticLearningDatabase(({ db, dir, learners, index }) => {
+    const one = learners[0]; const catalog = syntheticQuestionCatalog(index);
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    service.issueAuthorizedQuestion(one.context, catalog, one.sessionId, ANSWER_REQUEST.questionId, 5_000);
+    const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
+    assert.throws(() => service.recordValidatedAnswer(learners[1].context, catalog, one.sessionId,
+      ANSWER_REQUEST, outcome), /RESOURCE_NOT_FOUND/);
+    db.close();
+    const reopened = openStudentDatabase({ studentDataDir: dir });
+    try {
+      const context = new SyntheticIdentityResolver(reopened,
+        { bindingKey: one.bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+      assert.throws(() => new LearningService(reopened, SYNTHETIC_LEDGER, () => 1_500)
+        .recordValidatedAnswer(context, catalog, one.sessionId, ANSWER_REQUEST, outcome), /INVALID_OUTCOME/);
+      assert.equal(reopened.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
+    } finally { reopened.close(); }
   }));
 
 test('activity completion is backend-scored, one-time and learner-owned; incomplete stays unscored', async () =>
@@ -191,9 +269,9 @@ test('activity completion is backend-scored, one-time and learner-owned; incompl
       sessionId: one.sessionId, subjectId: 'demo:subject:science',
       objectiveId: 'demo:objective:describe-light', nextState: 'practiced',
       expectedRevision: 0, occurredAtMs: 1_500 });
-    const outcome = authorizeSyntheticActivityOutcome(db, one.context, started.activityRunId, ACTIVITY_REQUEST,
+    const outcome = authorizeSyntheticActivityOutcome(db, one.context, catalog, started.activityRunId, ACTIVITY_REQUEST,
       { completion: 'complete', feedback: 'Fictional activity complete.', remainingQuestionIds: [],
-        score: { earned: 1, possible: 1 }, progressEvent: progress });
+        score: { earned: 1, possible: 1 }, progressEvent: progress }, 1_500);
     const completed = service.recordActivityCompletion(one.context, catalog,
       started.activityRunId, ACTIVITY_REQUEST, outcome);
     assert.equal(completed.state, 'completed');
@@ -211,16 +289,16 @@ test('activity completion is backend-scored, one-time and learner-owned; incompl
       one.sessionId, 'demo:activity:lamp-marks');
     const incompleteRequest = { ...ACTIVITY_REQUEST, clientRequestId: randomUUID(),
       completion: 'incomplete' as const, responses: [] };
-    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, incompleteRun.activityRunId,
+    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, catalog, incompleteRun.activityRunId,
       incompleteRequest, { completion: 'incomplete', feedback: 'Pause.', remainingQuestionIds: [],
-        score: { earned: 0, possible: 1 } }), /INVALID_OUTCOME/);
-    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, incompleteRun.activityRunId,
+        score: { earned: 0, possible: 1 } }, 1_500), /INVALID_OUTCOME/);
+    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, catalog, incompleteRun.activityRunId,
       ACTIVITY_REQUEST, { completion: 'complete', feedback: 'Invalid.', remainingQuestionIds: [],
-        score: { earned: 2, possible: 1 } }), /INVALID_OUTCOME/);
+        score: { earned: 2, possible: 1 } }, 1_500), /INVALID_OUTCOME/);
     const incompleteOutcome = authorizeSyntheticActivityOutcome(db, one.context,
-      incompleteRun.activityRunId, incompleteRequest,
+      catalog, incompleteRun.activityRunId, incompleteRequest,
       { completion: 'incomplete', feedback: 'Pause and resume later.',
-        remainingQuestionIds: ['demo:question:lamp-choice'] });
+        remainingQuestionIds: ['demo:question:lamp-choice'] }, 1_500);
     const incomplete = service.recordActivityCompletion(one.context, catalog,
       incompleteRun.activityRunId, incompleteRequest, incompleteOutcome);
     assert.equal(incomplete.state, 'incomplete');
@@ -228,13 +306,33 @@ test('activity completion is backend-scored, one-time and learner-owned; incompl
     assert.equal(incomplete.progressRevision, 1);
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions').get()?.n, 1);
     const laterRequest = { ...ACTIVITY_REQUEST, clientRequestId: randomUUID() };
-    const laterOutcome = authorizeSyntheticActivityOutcome(db, one.context,
-      incompleteRun.activityRunId, laterRequest,
-      { completion: 'complete', feedback: 'Too late.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } });
-    assert.throws(() => service.recordActivityCompletion(one.context, catalog,
-      incompleteRun.activityRunId, laterRequest, laterOutcome), /RUN_NOT_ACTIVE/);
+    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context,
+      catalog, incompleteRun.activityRunId, laterRequest,
+      { completion: 'complete', feedback: 'Too late.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } }, 1_500),
+    /RUN_NOT_ACTIVE/);
     assert.throws(() => service.recordActivityCompletion(one.context, catalog,
       incompleteRun.activityRunId, { ...ACTIVITY_REQUEST, clientRequestId: randomUUID() }, outcome), /RUN_NOT_ACTIVE|INVALID_OUTCOME/);
+  }));
+
+test('activity outcome is bound to its run and rule version', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const one = learners[0]; const catalog = syntheticActivityCatalog(index);
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const first = service.startAuthorizedActivity(one.context, catalog, one.sessionId, 'demo:activity:lamp-marks');
+    const second = service.startAuthorizedActivity(one.context, catalog, one.sessionId, 'demo:activity:lamp-marks');
+    const outcome = authorizeSyntheticActivityOutcome(db, one.context, catalog, first.activityRunId,
+      ACTIVITY_REQUEST, { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [],
+        score: { earned: 1, possible: 1 } }, 1_500);
+    assert.throws(() => service.recordActivityCompletion(one.context, catalog, second.activityRunId,
+      ACTIVITY_REQUEST, outcome), /INVALID_OUTCOME/);
+    const changedRule = new ActivityCatalog(index, [{ ...catalog.get('demo:activity:lamp-marks'),
+      activityRuleVersion: 'synthetic-2' }]);
+    assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, changedRule,
+      first.activityRunId, ACTIVITY_REQUEST,
+      { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } },
+      1_500), /INVALID_ACTIVITY/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions').get()?.n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 0);
   }));
 
 test('expired sessions cannot authorize assessment or activity outcomes', async () =>
@@ -243,12 +341,12 @@ test('expired sessions cannot authorize assessment or activity outcomes', async 
     const service = new LearningService(db, SYNTHETIC_LEDGER, () => now);
     const one = learners[0]; const questions = syntheticQuestionCatalog(index);
     service.issueAuthorizedQuestion(one.context, questions, one.sessionId, ANSWER_REQUEST.questionId, 20_000);
-    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, ANSWER_REQUEST.questionId,
-      CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' });
+    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, questions, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
     const activities = syntheticActivityCatalog(index);
     const run = service.startAuthorizedActivity(one.context, activities, one.sessionId, 'demo:activity:lamp-marks');
-    const completion = authorizeSyntheticActivityOutcome(db, one.context, run.activityRunId, ACTIVITY_REQUEST,
-      { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } });
+    const completion = authorizeSyntheticActivityOutcome(db, one.context, activities, run.activityRunId, ACTIVITY_REQUEST,
+      { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } }, 1_500);
     now = 21_000;
     assert.throws(() => service.recordValidatedAnswer(one.context, questions,
       one.sessionId, ANSWER_REQUEST, assessment), /SESSION_NOT_ACTIVE/);
@@ -276,8 +374,9 @@ test('injected failures roll back attempts, progress, issue state and ledger tog
         sessionId: one.sessionId, subjectId: 'demo:subject:science',
         objectiveId: 'demo:objective:describe-light', nextState: 'in_progress',
         expectedRevision: 0, occurredAtMs: 1_500 });
-      const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, ANSWER_REQUEST.questionId,
-        CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.', progressEvent: progress });
+      const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
+        ANSWER_REQUEST.questionId, CHOICE_ANSWER,
+        { correct: true, feedbackCode: 'synthetic', feedback: 'Good.', progressEvent: progress }, 1_500);
       db.execTrusted(trigger);
       assert.throws(() => service.recordValidatedAnswer(one.context, catalog,
         one.sessionId, ANSWER_REQUEST, outcome));
@@ -300,9 +399,9 @@ test('activity completion and progress roll back if terminal retry recording fai
       sessionId: one.sessionId, subjectId: 'demo:subject:science',
       objectiveId: 'demo:objective:describe-light', nextState: 'in_progress',
       expectedRevision: 0, occurredAtMs: 1_500 });
-    const outcome = authorizeSyntheticActivityOutcome(db, one.context, run.activityRunId, ACTIVITY_REQUEST,
+    const outcome = authorizeSyntheticActivityOutcome(db, one.context, catalog, run.activityRunId, ACTIVITY_REQUEST,
       { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [],
-        score: { earned: 1, possible: 1 }, progressEvent: progress });
+        score: { earned: 1, possible: 1 }, progressEvent: progress }, 1_500);
     db.execTrusted(`CREATE TRIGGER fail_activity_terminal BEFORE UPDATE OF state ON idempotency_ledger
       WHEN NEW.state = 'completed' BEGIN SELECT RAISE(ABORT, 'synthetic terminal failure'); END`);
     assert.throws(() => service.recordActivityCompletion(one.context, catalog,
@@ -319,12 +418,12 @@ test('authorized export covers new records and learner deletion cascades without
     const one = learners[0]; const two = learners[1];
     const questions = syntheticQuestionCatalog(index); const activities = syntheticActivityCatalog(index);
     service.issueAuthorizedQuestion(one.context, questions, one.sessionId, ANSWER_REQUEST.questionId, 5_000);
-    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, ANSWER_REQUEST.questionId,
-      CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' });
+    const assessment = authorizeSyntheticAssessmentOutcome(db, one.context, questions, one.sessionId,
+      ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
     service.recordValidatedAnswer(one.context, questions, one.sessionId, ANSWER_REQUEST, assessment);
     const run = service.startAuthorizedActivity(one.context, activities, one.sessionId, 'demo:activity:lamp-marks');
-    const completion = authorizeSyntheticActivityOutcome(db, one.context, run.activityRunId, ACTIVITY_REQUEST,
-      { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } });
+    const completion = authorizeSyntheticActivityOutcome(db, one.context, activities, run.activityRunId, ACTIVITY_REQUEST,
+      { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } }, 1_500);
     service.recordActivityCompletion(one.context, activities, run.activityRunId, ACTIVITY_REQUEST, completion);
     const exported = exportAuthorizedLearner(db, one.context);
     assert.equal(exported.questionIssues.length, 1);
