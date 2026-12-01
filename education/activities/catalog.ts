@@ -73,6 +73,6 @@ export class EducationalActivityCatalog {
       activityRuleVersion: definition.ruleVersion,
       questions: definition.questionIds.map((id) => this.assessment.publicQuestion(id, language)),
     }));
-    return new ActivityCatalog(this.index, entries);
+    return new ActivityCatalog(this.index, entries, this.assessment, language);
   }
 }

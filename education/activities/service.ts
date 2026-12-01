@@ -1,7 +1,8 @@
 import type { ActivityId, CompleteActivityRequest, CompleteActivityResponse,
   StartActivityResponse } from '../../shared/education/contracts.v1';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from '../storage/identity';
-import { ActivityError, authorizeSyntheticActivityOutcome, getOrStartActivity, getOwnedRun } from '../storage/activityRepo';
+import { ActivityError, authorizeSyntheticActivityOutcome, getOrStartActivity, getOwnedRun,
+  requireMatchingRunDefinition } from '../storage/activityRepo';
 import { requireActiveCurriculumSession } from '../storage/questionRepo';
 import type { StudentDatabase } from '../storage/sqlite';
 import { LearningService } from '../storage/learningService';
@@ -34,7 +35,7 @@ export class EducationalActivityService {
     const language = this.language(context, run.sessionId);
     const catalog = this.catalog.forLanguage(language);
     return this.learning.recordEvaluatedActivity(context, catalog, runId, request, (nowMs) => {
-      const current = getOwnedRun(this.db, context, runId);
+      const current = requireMatchingRunDefinition(this.db, context, catalog, runId);
       if (current.state === 'completed') throw new ActivityError('ACTIVITY_ALREADY_COMPLETED');
       if (current.state !== 'active') throw new ActivityError('RUN_NOT_ACTIVE');
       const session = requireActiveCurriculumSession(this.db, context, current.sessionId,

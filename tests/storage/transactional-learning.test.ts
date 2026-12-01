@@ -339,7 +339,7 @@ test('activity outcome is bound to its run and rule version', async () =>
     assert.throws(() => service.recordActivityCompletion(one.context, catalog, second.activityRunId,
       ACTIVITY_REQUEST, outcome), /INVALID_OUTCOME/);
     const changedRule = new ActivityCatalog(index, [{ ...catalog.get('demo:activity:lamp-marks'),
-      activityRuleVersion: 'synthetic-2' }]);
+      activityRuleVersion: 'synthetic-2' }], 'synthetic-test-public-only');
     assert.throws(() => authorizeSyntheticActivityOutcome(db, one.context, changedRule,
       first.activityRunId, ACTIVITY_REQUEST,
       { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [], score: { earned: 1, possible: 1 } },

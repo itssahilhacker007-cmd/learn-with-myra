@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { ActivityId, CompleteActivityRequest, CompleteActivityResponse, GameDefinition,
   QuestionDelivery, StartActivityResponse, SubjectId } from '../../shared/education/contracts.v1';
 import { CurriculumIndex } from '../curriculum/index';
+import { AssessmentCatalog } from '../assessment/catalog';
+import type { Language } from '../../shared/education/contracts.v1';
+import { activityDefinitionFingerprint } from '../activities/definitionIdentity';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './identity';
 import { canonicalPayload } from './idempotencyRepo';
 import { applySyntheticProgressEventInTransaction, getOwnedProgress,
@@ -12,7 +15,8 @@ import { writeTransaction } from './transaction';
 
 export class ActivityError extends Error {
   constructor(readonly code: 'INVALID_ACTIVITY' | 'RUN_NOT_FOUND' | 'RUN_NOT_ACTIVE'
-    | 'INVALID_OUTCOME' | 'ACTIVITY_ALREADY_COMPLETED' | 'INCONSISTENT_RUNS') { super(code); }
+    | 'INVALID_OUTCOME' | 'ACTIVITY_ALREADY_COMPLETED' | 'INCONSISTENT_RUNS'
+    | 'DEFINITION_UNAVAILABLE') { super(code); }
 }
 
 export interface BackendActivity {
@@ -24,7 +28,18 @@ export interface BackendActivity {
 
 export class ActivityCatalog {
   readonly #entries: Map<ActivityId, BackendActivity>;
-  constructor(readonly index: CurriculumIndex, entries: readonly BackendActivity[]) {
+  readonly #fingerprints = new Map<ActivityId, string>();
+  constructor(readonly index: CurriculumIndex, entries: readonly BackendActivity[],
+    identitySource: AssessmentCatalog | 'synthetic-test-public-only', language?: Language) {
+    if (!identitySource || (identitySource !== 'synthetic-test-public-only'
+      && (!(identitySource instanceof AssessmentCatalog)
+        || !['en', 'mr', 'mixed'].includes(language ?? '') || identitySource.index !== index))) {
+      throw new ActivityError('INVALID_ACTIVITY');
+    }
+    if (identitySource === 'synthetic-test-public-only' && (index.trust !== 'synthetic' || language !== undefined)) {
+      throw new ActivityError('INVALID_ACTIVITY');
+    }
+    const assessment = identitySource === 'synthetic-test-public-only' ? undefined : identitySource;
     this.#entries = new Map();
     for (const entry of entries) {
       if (entry.game.schemaVersion !== 1 || this.#entries.has(entry.game.activityId)
@@ -39,7 +54,10 @@ export class ActivityCatalog {
           || !entry.game.answerKinds.includes(item.answerKind))) {
         throw new ActivityError('INVALID_ACTIVITY');
       }
-      this.#entries.set(entry.game.activityId, structuredClone(entry));
+      const copy = structuredClone(entry);
+      this.#fingerprints.set(entry.game.activityId,
+        activityDefinitionFingerprint(index, copy, assessment, language));
+      this.#entries.set(entry.game.activityId, copy);
     }
   }
   get(activityId: ActivityId): BackendActivity {
@@ -47,11 +65,33 @@ export class ActivityCatalog {
     if (!entry) throw new ActivityError('INVALID_ACTIVITY');
     return structuredClone(entry);
   }
+  fingerprint(activityId: ActivityId): string {
+    const value = this.#fingerprints.get(activityId);
+    if (!value) throw new ActivityError('INVALID_ACTIVITY');
+    return value;
+  }
 }
 
 export interface StoredRun {
   runId: string; learnerId: string; sessionId: string; activityId: ActivityId; gameId: string;
   curriculumDigest: string; activityRuleVersion: string; state: 'active' | 'incomplete' | 'completed';
+}
+
+function requireRunBinding(db: StudentDatabase, learnerId: string, runId: string,
+  fingerprint: string, code: 'DEFINITION_UNAVAILABLE' | 'INCONSISTENT_RUNS' = 'DEFINITION_UNAVAILABLE'): void {
+  const row = db.prepare(`SELECT fingerprint FROM activity_run_definitions
+    WHERE learner_id = ? AND run_id = ?`).get(learnerId, runId);
+  if (!row || row.fingerprint !== fingerprint) throw new ActivityError(code);
+}
+
+export function requireMatchingRunDefinition(db: StudentDatabase, context: AuthorizedLearnerContext,
+  catalog: ActivityCatalog, runId: string): StoredRun {
+  const run = getOwnedRun(db, context, runId);
+  const entry = catalog.get(run.activityId);
+  if (run.gameId !== entry.game.gameId || run.curriculumDigest !== catalog.index.digest
+    || run.activityRuleVersion !== entry.activityRuleVersion) throw new ActivityError('INVALID_ACTIVITY');
+  requireRunBinding(db, run.learnerId, runId, catalog.fingerprint(run.activityId));
+  return run;
 }
 
 export function getOwnedRun(db: StudentDatabase, context: AuthorizedLearnerContext, runId: string): StoredRun {
@@ -78,6 +118,7 @@ export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearn
     const learnerId = requireAuthorizedLearner(db, context);
     const session = requireActiveCurriculumSession(db, context, sessionId, catalog.index, nowMs);
     const entry = catalog.get(activityId);
+    const fingerprint = catalog.fingerprint(activityId);
     for (const objectiveId of entry.game.objectiveIds) {
       catalog.index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
         topicId: session.topicId, objectiveId });
@@ -93,12 +134,15 @@ export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearn
       if (current.game_id !== entry.game.gameId || current.curriculum_digest !== catalog.index.digest
         || current.activity_rule_version !== entry.activityRuleVersion) throw new ActivityError('INCONSISTENT_RUNS');
       runId = current.run_id as string;
+      requireRunBinding(db, learnerId, runId, fingerprint, 'INCONSISTENT_RUNS');
     } else {
       runId = `run:${randomUUID()}`;
       db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
         curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(runId, learnerId, sessionId,
         entry.game.activityId, entry.game.gameId, catalog.index.digest, entry.activityRuleVersion, nowMs, nowMs);
+      db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint) VALUES (?, ?, ?)`)
+        .run(learnerId, runId, fingerprint);
     }
     return { activityRunId: runId as StartActivityResponse['activityRunId'],
       sessionId: sessionId as StartActivityResponse['sessionId'], activityId,
@@ -108,7 +152,7 @@ export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearn
 
 const issued = new WeakMap<object, { db: StudentDatabase; learnerId: string; runId: string;
   sessionId: string; activityId: ActivityId; gameId: string; digest: string;
-  ruleVersion: string; request: string }>();
+  ruleVersion: string; fingerprint: string; request: string }>();
 const outcomeBrand: unique symbol = Symbol('synthetic-activity-policy');
 export interface SyntheticActivityResult {
   completion: 'complete' | 'incomplete'; feedback: string; remainingQuestionIds: readonly string[];
@@ -120,10 +164,11 @@ export function authorizeSyntheticActivityOutcome(db: StudentDatabase, context: 
   catalog: ActivityCatalog, runId: string, request: CompleteActivityRequest,
   result: SyntheticActivityResult, nowMs: number): SyntheticActivityOutcome {
   const learnerId = requireAuthorizedLearner(db, context);
-  const run = getOwnedRun(db, context, runId);
+  const run = requireMatchingRunDefinition(db, context, catalog, runId);
   if (run.state !== 'active') throw new ActivityError('RUN_NOT_ACTIVE');
   requireActiveCurriculumSession(db, context, run.sessionId, catalog.index, nowMs);
   const entry = catalog.get(run.activityId);
+  const fingerprint = catalog.fingerprint(run.activityId);
   if (run.gameId !== entry.game.gameId || run.curriculumDigest !== catalog.index.digest
     || run.activityRuleVersion !== entry.activityRuleVersion) throw new ActivityError('INVALID_ACTIVITY');
   if (result.completion !== request.completion || typeof result.feedback !== 'string'
@@ -139,6 +184,7 @@ export function authorizeSyntheticActivityOutcome(db: StudentDatabase, context: 
     ...(result.score ? { score: Object.freeze({ ...result.score }) } : {}), [outcomeBrand]: true as const });
   issued.set(outcome, { db, learnerId, runId, sessionId: run.sessionId, activityId: run.activityId,
     gameId: run.gameId, digest: run.curriculumDigest, ruleVersion: run.activityRuleVersion,
+    fingerprint,
     request: canonicalPayload({ completion: request.completion, responses: request.responses }) });
   return outcome;
 }
@@ -154,10 +200,12 @@ export function completeActivityInTransaction(db: StudentDatabase, context: Auth
     || authorization.request !== canonicalPayload({ completion: request.completion, responses: request.responses })) {
     throw new ActivityError('INVALID_OUTCOME');
   }
-  const run = getOwnedRun(db, context, runId);
+  const run = requireMatchingRunDefinition(db, context, catalog, runId);
   if (authorization.sessionId !== run.sessionId || authorization.activityId !== run.activityId
     || authorization.gameId !== run.gameId || authorization.digest !== run.curriculumDigest
-    || authorization.ruleVersion !== run.activityRuleVersion) throw new ActivityError('INVALID_OUTCOME');
+    || authorization.ruleVersion !== run.activityRuleVersion
+    || authorization.fingerprint !== catalog.fingerprint(run.activityId)) throw new ActivityError('INVALID_OUTCOME');
+  requireRunBinding(db, learnerId, runId, authorization.fingerprint);
   if (run.state === 'completed') throw new ActivityError('ACTIVITY_ALREADY_COMPLETED');
   if (run.state !== 'active') throw new ActivityError('RUN_NOT_ACTIVE');
   const session = requireActiveCurriculumSession(db, context, run.sessionId, catalog.index, nowMs);

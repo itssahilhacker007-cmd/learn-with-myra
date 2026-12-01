@@ -36,6 +36,8 @@ export const educationError: ErrorRequestHandler = (error: unknown, _req, res, _
     res.status(422).json({ error: { code: 'CONTENT_UNAVAILABLE', message: 'Activity answer could not be graded. Please clarify and retry.' } });
   } else if (code === 'ACTIVITY_ALREADY_COMPLETED') {
     res.status(409).json({ error: { code: 'ACTIVITY_ALREADY_COMPLETED', message: 'Activity is already completed.' } });
+  } else if (['DEFINITION_UNAVAILABLE', 'INCONSISTENT_RUNS'].includes(code)) {
+    res.status(503).json({ error: { code: 'CONTENT_UNAVAILABLE', message: 'Activity definition is unavailable.' } });
   } else if (code === 'ISSUE_OBJECTIVE_CONFLICT') {
     res.status(409).json({ error: { code: 'BUSY',
       message: 'A question for another objective is outstanding. Request without objectiveId to recover it.' } });

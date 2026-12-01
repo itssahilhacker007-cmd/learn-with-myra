@@ -20,6 +20,8 @@ const script = `
 import { openStudentDatabase } from './education/storage/sqlite.ts';
 import { SyntheticIdentityResolver } from './education/storage/identity.ts';
 import { syntheticApiCatalog } from './fixtures/education/api.synthetic.ts';
+import { syntheticAssessmentDefinitions } from './fixtures/education/assessment.synthetic.ts';
+import { AssessmentCatalog } from './education/assessment/catalog.ts';
 import { syntheticActivityDefinitions } from './fixtures/education/extended-api.synthetic.ts';
 import { EducationalActivityCatalog } from './education/activities/catalog.ts';
 import { getOrStartActivity } from './education/storage/activityRepo.ts';
@@ -30,18 +32,25 @@ process.stdout.write('READY\\n');
 process.stdin.once('data', () => {
  try {
   const source = syntheticApiCatalog();
-  const catalog = new EducationalActivityCatalog(source.index, source.assessment,
-   syntheticActivityDefinitions(source.index, source.assessment)).forLanguage('en');
+  const definitions = syntheticAssessmentDefinitions(source.index);
+  if (process.env.MYRA_TEST_CHANGE === '1') {
+   const question = definitions.find((item) => item.questionId === 'demo:question:lamp-text');
+   question.protectedAnswer.acceptedVariants.en.push('alternate fictional answer');
+  }
+  const assessment = AssessmentCatalog.synthetic(source.index, definitions);
+  const catalog = new EducationalActivityCatalog(source.index, assessment,
+   syntheticActivityDefinitions(source.index, assessment)).forLanguage('en');
   const run = getOrStartActivity(db, context, catalog, process.env.MYRA_TEST_SESSION,
    'demo:activity:lamp-practice', 1000000);
   process.stdout.write(JSON.stringify({ kind: 'result', runId: run.activityRunId }) + '\\n');
  } catch (error) { process.stdout.write(JSON.stringify({ kind: 'error', code: error.code ?? error.message }) + '\\n'); }
  finally { db.close(); }
 });`;
-function worker(sessionId: string) {
+function worker(sessionId: string, changed = false) {
   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script],
     { cwd: process.cwd(), env: { ...process.env, MYRA_TEST_DIR: dataDir,
-      MYRA_TEST_SECRET: identitySecret, MYRA_TEST_SESSION: sessionId } });
+      MYRA_TEST_SECRET: identitySecret, MYRA_TEST_SESSION: sessionId,
+      MYRA_TEST_CHANGE: changed ? '1' : '0' } });
   const lines = createInterface({ input: child.stdout });
   let readyResolve!: () => void;
   let resultResolve!: (value: { kind: string; runId?: string; code?: string }) => void;
@@ -112,4 +121,18 @@ test('historical duplicate active runs fail closed without deleting either', asy
   assert.equal(again.status, 503);
   assert.equal(db.prepare("SELECT count(*) AS n FROM activity_runs WHERE session_id = ? AND state = 'active'")
     .get(id)?.n, 2);
+});
+
+test('separate process with changed protected scoring cannot recover the original run', async () => {
+  const id = await session();
+  const original = worker(id); await original.ready; original.child.stdin.end('START\n');
+  const first = await original.result;
+  assert.equal(first.kind, 'result');
+  const changed = worker(id, true); await changed.ready; changed.child.stdin.end('START\n');
+  const second = await changed.result;
+  assert.deepEqual(second, { kind: 'error', code: 'INCONSISTENT_RUNS' });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM activity_runs WHERE session_id = ? AND state = 'active'")
+    .get(id)?.n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM activity_run_definitions WHERE run_id = ?')
+    .get(first.runId)?.n, 1);
 });

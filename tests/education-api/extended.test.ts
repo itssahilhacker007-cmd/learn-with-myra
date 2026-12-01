@@ -121,6 +121,7 @@ test('repeated activity start recovers one active run without changing lifecycle
   const run = await first.json();
   assert.equal(run.questions.length, 3);
   assert.equal(JSON.stringify(run).includes('protectedAnswer'), false);
+  assert.equal(JSON.stringify(run).includes('v1:'), false);
   const initial = db.prepare('SELECT started_at_ms, updated_at_ms FROM activity_runs WHERE run_id = ?').get(run.activityRunId);
   now += 1_000;
   const repeated = await start(id);
