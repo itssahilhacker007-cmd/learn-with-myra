@@ -160,6 +160,24 @@ test('an activity that starts and ends during inference still invalidates the un
     assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
   }));
 
+test('one terminal activity cannot clear another active run; expired sessions cease protection', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const owner = learners[0];
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const catalog = syntheticActivityCatalog(index);
+    const first = service.startAuthorizedActivity(owner.context, catalog,
+      owner.sessionId, 'demo:activity:lamp-marks');
+    const second = service.startAuthorizedActivity(owner.context, catalog,
+      owner.topicWideSessionId, 'demo:activity:lamp-marks');
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 1_500).activeIds.length, 2);
+    db.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = 1600 WHERE run_id = ?")
+      .run(first.activityRunId);
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 1_600).activeIds.length, 1);
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 100_000).activeIds.length, 0);
+    assert.equal(db.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get(second.activityRunId)?.state,
+      'active');
+  }));
+
 test('a question issued during unrestricted inference withholds the generated response', async () =>
   withSyntheticLearningDatabase(async ({ db, learners, index }) => {
     let release: ((value: { response: TeachingResponse }) => void) | undefined;
