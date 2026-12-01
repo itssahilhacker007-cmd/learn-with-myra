@@ -91,11 +91,13 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
   if (outcome.progressEvent) {
     revision = applySyntheticProgressEventInTransaction(db, context, index, outcome.progressEvent);
   }
+  const attemptId = `attempt:${randomUUID()}`;
   db.prepare(`INSERT INTO assessment_attempts(attempt_id, learner_id, session_id, issue_id, answer_kind,
     correct, feedback_code, assessment_rule_version, submitted_at_ms, progress_revision)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(`attempt:${randomUUID()}`, learnerId, sessionId,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(attemptId, learnerId, sessionId,
     issue.issueId, answer.kind, outcome.correct ? 1 : 0, outcome.feedbackCode,
     entry.assessmentRuleVersion, nowMs, revision);
+  db.prepare('INSERT INTO assessment_attempt_order(attempt_id) VALUES (?)').run(attemptId);
   const transitioned = db.prepare("UPDATE question_issues SET state = 'answered' WHERE issue_id = ? AND learner_id = ? AND state = 'issued'")
     .run(issue.issueId, learnerId);
   if (transitioned.changes !== 1) throw new AssessmentError('INVALID_ASSESSMENT');
