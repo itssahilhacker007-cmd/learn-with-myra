@@ -13,6 +13,8 @@ export type LessonId = CatalogId<'lesson'>;
 export type ActivityId = CatalogId<'activity'>;
 export type GameId = CatalogId<'game'>;
 export type QuestionId = CatalogId<'question'>;
+/** Backend-issued identity of one assessment question instance. */
+export type QuestionIssueId = `issue:${string}`;
 export type VideoId = CatalogId<'video'>;
 export type SceneId = CatalogId<'scene'>;
 export type AnimationId = CatalogId<'animation'>;
@@ -170,9 +172,9 @@ export interface CompleteActivityResponse {
   progressRevision: number;
 }
 export interface GetQuestionRequest { sessionId: SessionId; objectiveId?: ObjectiveId }
-export type GetQuestionResponse = QuestionDelivery;
+export type GetQuestionResponse = QuestionDelivery & { questionIssueId: QuestionIssueId };
 export interface SubmitAnswerRequest {
-  questionId: QuestionId; answer: StudentAnswer; clientRequestId: ClientRequestId;
+  questionId: QuestionId; questionIssueId: QuestionIssueId; answer: StudentAnswer; clientRequestId: ClientRequestId;
 }
 export interface SubmitAnswerResponse {
   questionId: QuestionId; correct: boolean; feedback: string;

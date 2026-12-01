@@ -13,6 +13,10 @@ export function sessionId(value: unknown): string {
   if (typeof value !== 'string' || !value.startsWith('session:') || !uuid.test(value.slice(8))) throw new RequestValidationError();
   return value;
 }
+export function questionIssueId(value: unknown): `issue:${string}` {
+  if (typeof value !== 'string' || !value.startsWith('issue:') || !uuid.test(value.slice(6))) throw new RequestValidationError();
+  return value as `issue:${string}`;
+}
 export function query(req: Request, allowed: string[]): URLSearchParams {
   const params = new URL(req.originalUrl, 'http://127.0.0.1').searchParams;
   for (const [key] of params) if (!allowed.includes(key) || params.getAll(key).length !== 1) throw new RequestValidationError();
@@ -49,7 +53,7 @@ export function teaching(value: unknown): RequestTeachingRequest {
     intent: row.intent, ...(row.hintLevel === undefined ? {} : { hintLevel: row.hintLevel as 1 | 2 | 3 }) };
 }
 export function answer(value: unknown): SubmitAnswerRequest {
-  const row = object(value, ['questionId', 'answer', 'clientRequestId']);
+  const row = object(value, ['questionId', 'questionIssueId', 'answer', 'clientRequestId']);
   if (typeof row.clientRequestId !== 'string' || !uuid.test(row.clientRequestId)) throw new RequestValidationError();
   const item = object(row.answer, ['kind'], ['optionId', 'text', 'itemIds']);
   let response: StudentAnswer;
@@ -69,5 +73,5 @@ export function answer(value: unknown): SubmitAnswerRequest {
     response = { kind: 'arrangement', itemIds: item.itemIds };
   } else throw new RequestValidationError();
   return { questionId: identifier(row.questionId, 'question') as SubmitAnswerRequest['questionId'],
-    answer: response, clientRequestId: row.clientRequestId };
+    questionIssueId: questionIssueId(row.questionIssueId), answer: response, clientRequestId: row.clientRequestId };
 }

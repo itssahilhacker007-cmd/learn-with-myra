@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { authorizeSyntheticAssessmentOutcome } from '../../education/storage/assessmentRepo';
+import { authorizeSyntheticAssessmentOutcome as authorizeExactAssessmentOutcome,
+  type SyntheticAssessmentResult } from '../../education/storage/assessmentRepo';
+import type { QuestionId, QuestionIssueId, StudentAnswer } from '../../shared/education/contracts.v1';
+import type { AuthorizedLearnerContext } from '../../education/storage/identity';
+import type { StudentDatabase } from '../../education/storage/sqlite';
 import { ActivityCatalog, authorizeSyntheticActivityOutcome, getOwnedRun } from '../../education/storage/activityRepo';
 import { authorizeSyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
 import { QuestionCatalog, getCurrentOwnedIssue } from '../../education/storage/questionRepo';
@@ -13,6 +17,14 @@ import { SYNTHETIC_STORAGE_SECRET } from '../../fixtures/education/storage.synth
 import { ANSWER_REQUEST, ACTIVITY_REQUEST, CHOICE_ANSWER, REQUEST_IDS, SYNTHETIC_LEDGER,
   alternateSyntheticIndex, syntheticActivityCatalog, syntheticQuestionCatalog,
   withSyntheticLearningDatabase } from '../../fixtures/education/learning-services.synthetic';
+
+function authorizeSyntheticAssessmentOutcome(db: StudentDatabase, context: AuthorizedLearnerContext,
+  catalog: QuestionCatalog, sessionId: string, questionId: QuestionId, answer: StudentAnswer,
+  result: SyntheticAssessmentResult, nowMs: number) {
+  const issueId = getCurrentOwnedIssue(db, context, sessionId, questionId, nowMs).issueId as QuestionIssueId;
+  return authorizeExactAssessmentOutcome(db, context, catalog, sessionId, questionId, answer,
+    result, nowMs, issueId);
+}
 
 test('question issuance is owned, objective-bound, unique while outstanding, and expiry-aware', async () =>
   withSyntheticLearningDatabase(({ db, learners, index }) => {
@@ -94,7 +106,7 @@ test('backend-authorized assessment persists only outcome metadata and replays w
     assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM assessment_attempts').get()),
       /marked-side|fictional observation|optionId/);
     assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
-      { ...ANSWER_REQUEST, clientRequestId: REQUEST_IDS.second }, outcome), /ISSUE_NOT_FOUND/);
+      { ...ANSWER_REQUEST, clientRequestId: REQUEST_IDS.second }, outcome), /INVALID_OUTCOME/);
     assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
       { ...ANSWER_REQUEST, answer: { kind: 'choice', optionId: 'far-side' } }, outcome), /CONFLICT/);
   }));
@@ -120,7 +132,7 @@ test('answer kind, rule version, issue lifetime and unissued outcomes fail close
       one.sessionId, ANSWER_REQUEST, validOutcome), /ANSWER_KIND_MISMATCH/);
     now = 2_000;
     assert.throws(() => service.recordValidatedAnswer(one.context, catalog,
-      one.sessionId, ANSWER_REQUEST, validOutcome), /ISSUE_NOT_FOUND/);
+      one.sessionId, ANSWER_REQUEST, validOutcome), /INVALID_OUTCOME/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 0);
     assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 0);
   }));
@@ -198,7 +210,8 @@ test('assessment outcome binds one issue; a later issue needs a fresh policy dec
     const fresh = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
       ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Fresh.' }, now);
     const accepted = service.recordValidatedAnswer(one.context, catalog, one.sessionId, ANSWER_REQUEST, fresh);
-    assert.deepEqual(service.recordValidatedAnswer(one.context, catalog, one.sessionId, ANSWER_REQUEST, oldOutcome), accepted);
+    assert.throws(() => service.recordValidatedAnswer(one.context, catalog, one.sessionId,
+      ANSWER_REQUEST, oldOutcome), /CONFLICT/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 1);
   }));
 
@@ -244,7 +257,7 @@ test('assessment outcome cannot move to another learner or reopened database ins
     const outcome = authorizeSyntheticAssessmentOutcome(db, one.context, catalog, one.sessionId,
       ANSWER_REQUEST.questionId, CHOICE_ANSWER, { correct: true, feedbackCode: 'synthetic', feedback: 'Good.' }, 1_500);
     assert.throws(() => service.recordValidatedAnswer(learners[1].context, catalog, one.sessionId,
-      ANSWER_REQUEST, outcome), /RESOURCE_NOT_FOUND/);
+      ANSWER_REQUEST, outcome), /INVALID_OUTCOME/);
     db.close();
     const reopened = openStudentDatabase({ studentDataDir: dir });
     try {

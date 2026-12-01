@@ -31,6 +31,9 @@ export const educationError: ErrorRequestHandler = (error: unknown, _req, res, _
     res.status(409).json({ error: { code: 'SESSION_NOT_ACTIVE', message: 'Learning session is not active.' } });
   } else if (['CONFLICT', 'EXPIRED_KEY'].includes(code)) {
     res.status(409).json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Request key conflicts with an earlier request.' } });
+  } else if (code === 'ISSUE_OBJECTIVE_CONFLICT') {
+    res.status(409).json({ error: { code: 'BUSY',
+      message: 'A question for another objective is outstanding. Request without objectiveId to recover it.' } });
   } else if (['BUSY', 'ISSUE_OUTSTANDING', 'STALE_LEASE'].includes(code)) {
     res.status(409).json({ error: { code: 'BUSY', message: 'A learning request is already active.' } });
   } else if (['UNAUTHORIZED'].includes(code)) {

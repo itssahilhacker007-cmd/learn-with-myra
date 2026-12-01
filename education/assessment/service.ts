@@ -1,10 +1,10 @@
-import type { ObjectiveProgressState, QuestionDelivery, QuestionId, SubmitAnswerRequest,
+import type { ObjectiveId, ObjectiveProgressState, QuestionDelivery, QuestionId, GetQuestionResponse, SubmitAnswerRequest,
   SubmitAnswerResponse } from '../../shared/education/contracts.v1';
 import { getOwnedProgress, authorizeSyntheticProgressEvent } from '../storage/progressRepo';
 import { authorizeSyntheticAssessmentOutcome } from '../storage/assessmentRepo';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from '../storage/identity';
 import { LearningService } from '../storage/learningService';
-import { getCurrentOwnedIssue, requireActiveCurriculumSession } from '../storage/questionRepo';
+import { getExactOwnedIssue, getOrIssueQuestion, requireActiveCurriculumSession } from '../storage/questionRepo';
 import type { StudentDatabase } from '../storage/sqlite';
 import { AssessmentCatalog } from './catalog';
 import { selectAdaptiveAction } from './adaptivePolicy';
@@ -40,6 +40,14 @@ export class AssessmentService {
       this.catalog.questionCatalog(session.requested_language), sessionId, questionId, ttlMs);
   }
 
+  issueOrRecover(context: AuthorizedLearnerContext, sessionId: string,
+    objectiveId: ObjectiveId | undefined, nowMs: number, ttlMs: number): GetQuestionResponse {
+    const learnerId = requireAuthorizedLearner(this.db, context);
+    const session = this.sessionLanguage(learnerId, sessionId);
+    return getOrIssueQuestion(this.db, context, this.catalog.questionCatalog(session), sessionId,
+      objectiveId, this.mastery.assessmentRuleVersion, nowMs, ttlMs);
+  }
+
   submit(context: AuthorizedLearnerContext, sessionId: string,
     request: SubmitAnswerRequest): AssessmentServiceResult {
     try {
@@ -58,7 +66,8 @@ export class AssessmentService {
             || (session.objectiveId !== null && session.objectiveId !== definition.objectiveId)) {
             throw new Error('ASSESSMENT_SCOPE_MISMATCH');
           }
-          const issue = getCurrentOwnedIssue(this.db, context, sessionId, request.questionId, nowMs);
+          const issue = getExactOwnedIssue(this.db, context, sessionId, request.questionId,
+            request.questionIssueId, nowMs);
           if (issue.objectiveId !== definition.objectiveId || issue.curriculumDigest !== this.catalog.index.digest
             || issue.assessmentRuleVersion !== definition.ruleVersion
             || issue.answerKind !== definition.protectedAnswer.kind) throw new Error('ASSESSMENT_ISSUE_MISMATCH');
@@ -103,7 +112,7 @@ export class AssessmentService {
             request.answer, { correct: evaluation.kind === 'correct',
               feedbackCode: evaluation.kind === 'correct' ? 'synthetic-correct' : 'synthetic-incorrect',
               feedback: feedback.text, ...(feedback.hint ? { hintLevel: feedback.hint.level } : {}),
-              ...(progressEvent ? { progressEvent } : {}) }, nowMs);
+              ...(progressEvent ? { progressEvent } : {}) }, nowMs, request.questionIssueId);
         });
       return { kind: 'graded', response };
     } catch (error) {

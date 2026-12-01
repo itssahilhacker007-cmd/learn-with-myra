@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { QuestionId, StudentAnswer, SubmitAnswerResponse } from '../../shared/education/contracts.v1';
+import type { QuestionId, QuestionIssueId, StudentAnswer, SubmitAnswerResponse } from '../../shared/education/contracts.v1';
 import { CurriculumIndex } from '../curriculum/index';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './identity';
 import { canonicalPayload } from './idempotencyRepo';
 import { applySyntheticProgressEventInTransaction, getOwnedProgress,
   type SyntheticProgressEvent } from './progressRepo';
-import { getCurrentOwnedIssue, QuestionCatalog, requireActiveCurriculumSession,
+import { getExactOwnedIssue, QuestionCatalog, QuestionError, requireActiveCurriculumSession,
   validAnswerForQuestion } from './questionRepo';
 import type { StudentDatabase } from './sqlite';
 
@@ -27,15 +27,24 @@ export interface SyntheticAssessmentResult {
 export interface SyntheticAssessmentOutcome extends Readonly<SyntheticAssessmentResult> {
   readonly [outcomeBrand]: true;
 }
+/** Backend-only binding for a trusted outcome; never serialized to a learner. */
+export function issueIdForTrustedOutcome(db: StudentDatabase, context: AuthorizedLearnerContext,
+  outcome: SyntheticAssessmentOutcome): QuestionIssueId {
+  const binding = issued.get(outcome);
+  if (!binding || binding.db !== db || binding.learnerId !== requireAuthorizedLearner(db, context)) {
+    throw new AssessmentError('INVALID_OUTCOME');
+  }
+  return binding.issueId as QuestionIssueId;
+}
 
 /** Backend test policy issues an outcome for one exact answer; raw answer is not persisted. */
 export function authorizeSyntheticAssessmentOutcome(db: StudentDatabase, context: AuthorizedLearnerContext,
   catalog: QuestionCatalog, sessionId: string, questionId: QuestionId, answer: StudentAnswer,
-  result: SyntheticAssessmentResult, nowMs: number): SyntheticAssessmentOutcome {
+  result: SyntheticAssessmentResult, nowMs: number, questionIssueId: QuestionIssueId): SyntheticAssessmentOutcome {
   const learnerId = requireAuthorizedLearner(db, context);
   const session = requireActiveCurriculumSession(db, context, sessionId, catalog.index, nowMs);
   const entry = catalog.get(questionId);
-  const issue = getCurrentOwnedIssue(db, context, sessionId, questionId, nowMs);
+  const issue = getExactOwnedIssue(db, context, sessionId, questionId, questionIssueId, nowMs);
   if (issue.curriculumDigest !== catalog.index.digest || issue.assessmentRuleVersion !== entry.assessmentRuleVersion
     || issue.objectiveId !== entry.delivery.objectiveId || issue.answerKind !== entry.delivery.answerKind
     || (session.objectiveId !== null && session.objectiveId !== issue.objectiveId)
@@ -57,20 +66,26 @@ export function authorizeSyntheticAssessmentOutcome(db: StudentDatabase, context
 
 /** Called only inside the same outer transaction as idempotency reservation/finalization. */
 export function recordAssessmentInTransaction(db: StudentDatabase, context: AuthorizedLearnerContext,
-  catalog: QuestionCatalog, sessionId: string, questionId: QuestionId, answer: StudentAnswer,
+  catalog: QuestionCatalog, sessionId: string, questionId: QuestionId, questionIssueId: QuestionIssueId, answer: StudentAnswer,
   outcome: SyntheticAssessmentOutcome, nowMs: number): SubmitAnswerResponse {
   if (!db.isTransaction) throw new AssessmentError('INVALID_ASSESSMENT');
   const learnerId = requireAuthorizedLearner(db, context);
   const authorization = outcome && typeof outcome === 'object' ? issued.get(outcome) : undefined;
   if (authorization?.db !== db || authorization.learnerId !== learnerId
     || authorization.sessionId !== sessionId || authorization.questionId !== questionId
+    || authorization.issueId !== questionIssueId
     || authorization.answer !== canonicalPayload(answer)) {
     throw new AssessmentError('INVALID_OUTCOME');
   }
   const index: CurriculumIndex = catalog.index;
   const session = requireActiveCurriculumSession(db, context, sessionId, index, nowMs);
   const entry = catalog.get(questionId);
-  const issue = getCurrentOwnedIssue(db, context, sessionId, questionId, nowMs);
+  let issue;
+  try { issue = getExactOwnedIssue(db, context, sessionId, questionId, questionIssueId, nowMs); }
+  catch (error) {
+    if (error instanceof QuestionError && error.code === 'ISSUE_NOT_FOUND') throw new AssessmentError('INVALID_OUTCOME');
+    throw error;
+  }
   if (authorization.issueId !== issue.issueId || authorization.objectiveId !== issue.objectiveId
     || authorization.packageId !== index.packageId || authorization.contentVersion !== index.contentVersion
     || authorization.digest !== index.digest || authorization.ruleVersion !== issue.assessmentRuleVersion

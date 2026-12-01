@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { QuestionDelivery, QuestionId, StudentAnswer, SubjectId } from '../../shared/education/contracts.v1';
+import type { GetQuestionResponse, QuestionDelivery, QuestionId, QuestionIssueId, StudentAnswer, SubjectId,
+  ObjectiveId } from '../../shared/education/contracts.v1';
 import { CurriculumIndex } from '../curriculum/index';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './identity';
 import { getOwnedSession, type StoredSession } from './sessionRepo';
@@ -7,7 +8,8 @@ import type { StudentDatabase } from './sqlite';
 import { writeTransaction } from './transaction';
 
 export class QuestionError extends Error {
-  constructor(readonly code: 'INVALID_QUESTION' | 'SESSION_NOT_ACTIVE' | 'ISSUE_OUTSTANDING' | 'ISSUE_NOT_FOUND') {
+  constructor(readonly code: 'INVALID_QUESTION' | 'SESSION_NOT_ACTIVE' | 'ISSUE_OUTSTANDING'
+    | 'ISSUE_NOT_FOUND' | 'ISSUE_OBJECTIVE_CONFLICT' | 'INCONSISTENT_ISSUES') {
     super(code);
   }
 }
@@ -85,6 +87,7 @@ export class QuestionCatalog {
     if (!entry) throw new QuestionError('INVALID_QUESTION');
     return structuredClone(entry);
   }
+  list(): BackendQuestion[] { return Array.from(this.#entries.values(), (entry) => structuredClone(entry)); }
 }
 
 export interface StoredIssue {
@@ -134,8 +137,8 @@ export function issueQuestion(db: StudentDatabase, context: AuthorizedLearnerCon
     if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) throw new QuestionError('INVALID_QUESTION');
     db.prepare("UPDATE question_issues SET state = 'expired' WHERE learner_id = ? AND session_id = ? AND state = 'issued' AND expires_at_ms <= ?")
       .run(learnerId, sessionId, nowMs);
-    const existing = db.prepare("SELECT 1 FROM question_issues WHERE learner_id = ? AND session_id = ? AND question_id = ? AND state = 'issued'")
-      .get(learnerId, sessionId, questionId);
+    const existing = db.prepare("SELECT 1 FROM question_issues WHERE learner_id = ? AND session_id = ? AND state = 'issued'")
+      .get(learnerId, sessionId);
     if (existing) throw new QuestionError('ISSUE_OUTSTANDING');
     db.prepare(`INSERT INTO question_issues(issue_id, learner_id, session_id, question_id, objective_id,
       answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms)
@@ -144,6 +147,88 @@ export function issueQuestion(db: StudentDatabase, context: AuthorizedLearnerCon
       entry.assessmentRuleVersion, nowMs, expiresAtMs);
   });
   return structuredClone(entry.delivery);
+}
+
+/** Atomic session-wide recovery or issuance across separate SQLite connections. */
+export function getOrIssueQuestion(db: StudentDatabase, context: AuthorizedLearnerContext,
+  catalog: QuestionCatalog, sessionId: string, objectiveId: ObjectiveId | undefined,
+  assessmentRuleVersion: string, nowMs: number, ttlMs: number): GetQuestionResponse {
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 86_400_000
+    || !Number.isSafeInteger(nowMs) || nowMs < 0) throw new QuestionError('INVALID_QUESTION');
+  return writeTransaction(db, () => {
+    const learnerId = requireAuthorizedLearner(db, context);
+    const index = catalog.index;
+    const session = requireActiveCurriculumSession(db, context, sessionId, index, nowMs);
+    const objectives = new Set(index.objectivesFor(session.topicId).map((item) => item.objectiveId));
+    if (objectiveId && (!objectives.has(objectiveId)
+      || (session.objectiveId !== null && session.objectiveId !== objectiveId))) throw new QuestionError('INVALID_QUESTION');
+    db.prepare("UPDATE question_issues SET state = 'expired' WHERE learner_id = ? AND session_id = ? AND state = 'issued' AND expires_at_ms <= ?")
+      .run(learnerId, sessionId, nowMs);
+    const outstanding = db.prepare("SELECT * FROM question_issues WHERE learner_id = ? AND session_id = ? AND state = 'issued'")
+      .all(learnerId, sessionId) as Array<Record<string, unknown>>;
+    if (outstanding.length > 1) throw new QuestionError('INCONSISTENT_ISSUES');
+    if (outstanding.length === 1) {
+      const issue = mapIssue(outstanding[0]);
+      if (issue.issuedAtMs > nowMs || issue.expiresAtMs <= nowMs
+        || (objectiveId && objectiveId !== issue.objectiveId)) {
+        if (objectiveId && objectiveId !== issue.objectiveId) throw new QuestionError('ISSUE_OBJECTIVE_CONFLICT');
+        throw new QuestionError('INCONSISTENT_ISSUES');
+      }
+      let entry: BackendQuestion;
+      try { entry = catalog.get(issue.questionId); }
+      catch (error) {
+        if (error instanceof QuestionError && error.code === 'INVALID_QUESTION') {
+          throw new QuestionError('INCONSISTENT_ISSUES');
+        }
+        throw error;
+      }
+      if (issue.curriculumDigest !== index.digest || issue.assessmentRuleVersion !== assessmentRuleVersion
+        || entry.assessmentRuleVersion !== issue.assessmentRuleVersion
+        || entry.delivery.objectiveId !== issue.objectiveId || entry.delivery.answerKind !== issue.answerKind
+        || (session.objectiveId !== null && session.objectiveId !== issue.objectiveId)) {
+        throw new QuestionError('INCONSISTENT_ISSUES');
+      }
+      index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
+        topicId: session.topicId, objectiveId: issue.objectiveId });
+      return { ...entry.delivery, questionIssueId: issue.issueId as QuestionIssueId };
+    }
+    const eligible = catalog.list().filter((entry) => {
+      if (entry.assessmentRuleVersion !== assessmentRuleVersion || !objectives.has(entry.delivery.objectiveId)
+        || (objectiveId && entry.delivery.objectiveId !== objectiveId)
+        || (session.objectiveId !== null && entry.delivery.objectiveId !== session.objectiveId)) return false;
+      try { index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
+        topicId: session.topicId, objectiveId: entry.delivery.objectiveId }); return true; }
+      catch { return false; }
+    });
+    const issued = db.prepare(`SELECT question_id, COUNT(*) AS count FROM question_issues
+      WHERE learner_id = ? AND session_id = ? GROUP BY question_id`).all(learnerId, sessionId) as Array<{ question_id: string; count: number }>;
+    const counts = new Map(issued.map((row) => [row.question_id, row.count]));
+    eligible.sort((left, right) => (counts.get(left.delivery.questionId) ?? 0) - (counts.get(right.delivery.questionId) ?? 0)
+      || left.delivery.questionId.localeCompare(right.delivery.questionId));
+    const selected = eligible[0];
+    if (!selected) throw new QuestionError('INVALID_QUESTION');
+    const expiresAtMs = Math.min(session.expiresAtMs, nowMs + ttlMs);
+    if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) throw new QuestionError('INVALID_QUESTION');
+    const issueId = `issue:${randomUUID()}` as QuestionIssueId;
+    db.prepare(`INSERT INTO question_issues(issue_id, learner_id, session_id, question_id, objective_id,
+      answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`).run(issueId, learnerId, sessionId,
+      selected.delivery.questionId, selected.delivery.objectiveId, selected.delivery.answerKind,
+      index.digest, selected.assessmentRuleVersion, nowMs, expiresAtMs);
+    return { ...selected.delivery, questionIssueId: issueId };
+  });
+}
+
+/** Never substitute a newer issue of the same question for the supplied identity. */
+export function getExactOwnedIssue(db: StudentDatabase, context: AuthorizedLearnerContext,
+  sessionId: string, questionId: QuestionId, questionIssueId: QuestionIssueId, nowMs: number): StoredIssue {
+  const learnerId = requireAuthorizedLearner(db, context);
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new QuestionError('INVALID_QUESTION');
+  const row = db.prepare(`SELECT * FROM question_issues WHERE learner_id = ? AND session_id = ?
+    AND question_id = ? AND issue_id = ? AND state = 'issued' AND issued_at_ms <= ? AND expires_at_ms > ?`)
+    .get(learnerId, sessionId, questionId, questionIssueId, nowMs, nowMs);
+  if (!row) throw new QuestionError('ISSUE_NOT_FOUND');
+  return mapIssue(row);
 }
 
 export function getCurrentOwnedIssue(db: StudentDatabase, context: AuthorizedLearnerContext,

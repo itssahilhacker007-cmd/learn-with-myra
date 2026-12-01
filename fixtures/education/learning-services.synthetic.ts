@@ -29,7 +29,7 @@ export const REQUEST_IDS = {
 export const CHOICE_ANSWER: StudentAnswer = { kind: 'choice', optionId: 'marked-side' };
 export const TEXT_ANSWER: StudentAnswer = { kind: 'text', text: 'fictional observation' };
 export const ARRANGEMENT_ANSWER: StudentAnswer = { kind: 'arrangement', itemIds: ['card-a', 'card-b'] };
-export const ANSWER_REQUEST: SubmitAnswerRequest = {
+export const ANSWER_REQUEST: Omit<SubmitAnswerRequest, 'questionIssueId'> = {
   questionId: 'demo:question:lamp-choice', answer: CHOICE_ANSWER, clientRequestId: REQUEST_IDS.first,
 };
 export const ACTIVITY_REQUEST: CompleteActivityRequest = {

@@ -113,13 +113,18 @@ test('owned sessions, exact issue and graded idempotent replay', async () => {
   const q = await fetch(`${base}/api/education/v1/sessions/${session.sessionId}/questions`, { headers: auth });
   assert.equal(q.status, 200);
   const question = await q.json();
+  assert.match(question.questionIssueId, /^issue:/);
   assert.equal(JSON.stringify(question).includes('correctOptionId'), false);
   assert.equal((await post(`/api/education/v1/sessions/${session.sessionId}/answers`, {
-    questionId: question.questionId, answer: { kind: 'choice', optionId: 'marked-side' },
+    questionId: question.questionId, questionIssueId: question.questionIssueId,
+    answer: { kind: 'choice', optionId: 'marked-side' },
     clientRequestId: randomUUID(),
   }, otherBase)).status, 404);
-  assert.equal((await fetch(`${base}/api/education/v1/sessions/${session.sessionId}/questions`, { headers: auth })).status, 409);
-  const answer = { questionId: question.questionId, answer: { kind: 'choice', optionId: 'marked-side' },
+  const recovered = await fetch(`${base}/api/education/v1/sessions/${session.sessionId}/questions`, { headers: auth });
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(await recovered.json(), question);
+  const answer = { questionId: question.questionId, questionIssueId: question.questionIssueId,
+    answer: { kind: 'choice', optionId: 'marked-side' },
     clientRequestId: randomUUID() };
   const first = await post(`/api/education/v1/sessions/${session.sessionId}/answers`, answer);
   assert.equal(first.status, 200);
@@ -136,7 +141,8 @@ test('owned sessions, exact issue and graded idempotent replay', async () => {
   assert.equal(next.status, 200);
   const nextQuestion = await next.json();
   const incorrect = await post(`/api/education/v1/sessions/${session.sessionId}/answers`, {
-    questionId: nextQuestion.questionId, answer: { kind: 'choice', optionId: 'far-side' },
+    questionId: nextQuestion.questionId, questionIssueId: nextQuestion.questionIssueId,
+    answer: { kind: 'choice', optionId: 'far-side' },
     clientRequestId: randomUUID(),
   });
   assert.equal(incorrect.status, 200);
@@ -270,7 +276,7 @@ test('invalid and uncertain answers leave the issued question available', async 
       ? { kind: 'arrangement', itemIds: question.arrangementItems.map((item: { itemId: string }) => item.itemId) }
       : { kind: 'choice', optionId: 'marked-side' };
     const graded = await post(`${prefix}/answers`, { questionId: question.questionId,
-      answer: response, clientRequestId: randomUUID() });
+      questionIssueId: question.questionIssueId, answer: response, clientRequestId: randomUUID() });
     assert.equal(graded.status, 200);
   }
   const issued = await fetch(`${base}${prefix}/questions`, { headers: auth });
@@ -278,12 +284,18 @@ test('invalid and uncertain answers leave the issued question available', async 
   const question = await issued.json();
   assert.equal(question.answerKind, 'text');
   const uncertain = await post(`${prefix}/answers`, { questionId: question.questionId,
+    questionIssueId: question.questionIssueId,
     answer: { kind: 'text', text: 'fictional unrelated wording' }, clientRequestId: randomUUID() });
   assert.equal(uncertain.status, 422);
   assert.equal((await uncertain.json()).error.code, 'CONTENT_UNAVAILABLE');
-  assert.equal((await fetch(`${base}${prefix}/questions`, { headers: auth })).status, 409);
+  const afterUncertain = await fetch(`${base}${prefix}/questions`, { headers: auth });
+  assert.equal(afterUncertain.status, 200);
+  assert.deepEqual(await afterUncertain.json(), question);
   const invalid = await post(`${prefix}/answers`, { questionId: question.questionId,
+    questionIssueId: question.questionIssueId,
     answer: { kind: 'choice', optionId: 'marked-side' }, clientRequestId: randomUUID() });
   assert.equal(invalid.status, 400);
-  assert.equal((await fetch(`${base}${prefix}/questions`, { headers: auth })).status, 409);
+  const afterInvalid = await fetch(`${base}${prefix}/questions`, { headers: auth });
+  assert.equal(afterInvalid.status, 200);
+  assert.deepEqual(await afterInvalid.json(), question);
 });
