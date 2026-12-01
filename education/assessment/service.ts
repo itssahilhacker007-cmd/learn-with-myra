@@ -10,7 +10,7 @@ import { AssessmentCatalog } from './catalog';
 import { selectAdaptiveAction } from './adaptivePolicy';
 import { evaluateAnswer } from './evaluate';
 import { selectFeedback } from './feedback';
-import { deriveSyntheticMastery, SYNTHETIC_MASTERY_V1,
+import { deriveSyntheticMastery, SYNTHETIC_MASTERY_V2,
   type ScoredEvidence, type SyntheticMasteryConfig } from './masteryPolicy';
 import type { AssessmentDecision } from './types';
 
@@ -25,7 +25,7 @@ class UnscoredAssessment extends Error {
 export class AssessmentService {
   constructor(private readonly db: StudentDatabase, private readonly learning: LearningService,
     private readonly catalog: AssessmentCatalog,
-    private readonly mastery: SyntheticMasteryConfig = SYNTHETIC_MASTERY_V1) {}
+    private readonly mastery: SyntheticMasteryConfig = SYNTHETIC_MASTERY_V2) {}
 
   issue(context: AuthorizedLearnerContext, sessionId: string, questionId: QuestionId,
     ttlMs: number): QuestionDelivery {
@@ -118,16 +118,18 @@ export class AssessmentService {
   }
 
   private history(learnerId: string, objectiveId: string): ScoredEvidence[] {
-    const rows = this.db.prepare(`SELECT a.issue_id, q.question_id, a.correct
+    const rows = this.db.prepare(`SELECT a.issue_id, q.question_id, a.correct, ordering.sequence
       FROM assessment_attempts a JOIN question_issues q
         ON q.learner_id = a.learner_id AND q.session_id = a.session_id AND q.issue_id = a.issue_id
+      JOIN assessment_attempt_order ordering ON ordering.attempt_id = a.attempt_id
       WHERE a.learner_id = ? AND q.objective_id = ? AND q.curriculum_digest = ?
-        AND a.assessment_rule_version = ? AND q.assessment_rule_version = ?`)
+        AND a.assessment_rule_version = ? AND q.assessment_rule_version = ?
+      ORDER BY ordering.sequence`)
       .all(learnerId, objectiveId, this.catalog.index.digest,
         this.mastery.assessmentRuleVersion, this.mastery.assessmentRuleVersion) as
-      Array<{ issue_id: string; question_id: QuestionId; correct: number }>;
+      Array<{ issue_id: string; question_id: QuestionId; correct: number; sequence: number }>;
     return rows.map((row) => ({ learnerId, objectiveId, curriculumDigest: this.catalog.index.digest,
       assessmentRuleVersion: this.mastery.assessmentRuleVersion, issueId: row.issue_id,
-      questionId: row.question_id, correct: row.correct === 1 }));
+      questionId: row.question_id, correct: row.correct === 1, sequence: row.sequence }));
   }
 }

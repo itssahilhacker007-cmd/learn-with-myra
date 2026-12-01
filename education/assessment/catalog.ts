@@ -13,8 +13,11 @@ function onlyKeys(value: object, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 function textMap(value: LocalizedText | undefined, languages: readonly AssessmentLanguage[]): boolean {
-  return !!value && onlyKeys(value, ['en', 'mr'])
-    && languages.some((language) => safeTextValue(value[language]) && value[language]!.length <= 500);
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.getPrototypeOf(value) !== Object.prototype || !onlyKeys(value, ['en', 'mr'])) return false;
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.every(([, text]) => safeTextValue(text) && text.length <= 500)
+    && languages.some((language) => Object.hasOwn(value, language));
 }
 function sameIds(a: QuestionDelivery, b: QuestionDelivery): boolean {
   if (a.questionId !== b.questionId || a.objectiveId !== b.objectiveId || a.answerKind !== b.answerKind) return false;

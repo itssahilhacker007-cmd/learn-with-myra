@@ -30,13 +30,13 @@ function choice(questionId: `demo:question:${string}`, promptEn: string, promptM
   const mrOptions = [{ optionId: 'marked-side', label: 'चिन्हांकित बाजू' },
     { optionId: 'far-side', label: 'दुसरी बाजू' }];
   return { schemaVersion: 1, questionId, ...science, curriculum: {} as AssessmentDefinition['curriculum'],
-    ruleVersion: 'synthetic-assessment-1', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only',
+    ruleVersion: 'synthetic-assessment-2', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only',
     availableLanguages: ['en', 'mr'], publicByLanguage: {
       en: { questionId, objectiveId: science.objectiveId, prompt: promptEn, answerKind: 'choice', options },
       mr: { questionId, objectiveId: science.objectiveId, prompt: promptMr, answerKind: 'choice', options: mrOptions },
     }, protectedAnswer: { kind: 'choice', correctOptionId }, feedback, hints,
     misconceptions: [{ id: 'synthetic-facing-side-confusion', objectiveId: science.objectiveId,
-      ruleVersion: 'synthetic-assessment-1', answer: { kind: 'choice', optionId: 'far-side' },
+      ruleVersion: 'synthetic-assessment-2', answer: { kind: 'choice', optionId: 'far-side' },
       feedback: { en: 'Check which side faces the lamp in this model.',
         mr: 'या नमुन्यात दिव्याकडे कोणती बाजू आहे ते पाहा.' } }],
   };
@@ -53,7 +53,7 @@ export function syntheticAssessmentDefinitions(index: CurriculumIndex = syntheti
   ];
   const textId = 'demo:question:lamp-text' as const;
   const text: AssessmentDefinition = { schemaVersion: 1, questionId: textId, ...science, curriculum,
-    ruleVersion: 'synthetic-assessment-1', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
+    ruleVersion: 'synthetic-assessment-2', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
     publicByLanguage: {
       en: { questionId: textId, objectiveId: science.objectiveId,
         prompt: 'Name the side facing the fixed lamp.', answerKind: 'text' },
@@ -63,7 +63,7 @@ export function syntheticAssessmentDefinitions(index: CurriculumIndex = syntheti
       en: ['marked side', 'the marked side'], mr: ['चिन्हांकित बाजू'],
     } }, feedback, hints,
     misconceptions: [{ id: 'synthetic-facing-side-confusion', objectiveId: science.objectiveId,
-      ruleVersion: 'synthetic-assessment-1', answer: { kind: 'text', text: 'far side' },
+      ruleVersion: 'synthetic-assessment-2', answer: { kind: 'text', text: 'far side' },
       feedback: { en: 'Check which side faces the lamp in this model.',
         mr: 'या नमुन्यात दिव्याकडे कोणती बाजू आहे ते पाहा.' } }],
   };
@@ -73,7 +73,7 @@ export function syntheticAssessmentDefinitions(index: CurriculumIndex = syntheti
   const orderMr = [{ itemId: 'look', label: 'नमुना पाहा' },
     { itemId: 'name', label: 'समोरील बाजूचे नाव सांगा' }];
   const order: AssessmentDefinition = { schemaVersion: 1, questionId: orderId, ...science, curriculum,
-    ruleVersion: 'synthetic-assessment-1', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
+    ruleVersion: 'synthetic-assessment-2', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
     publicByLanguage: {
       en: { questionId: orderId, objectiveId: science.objectiveId,
         prompt: 'Put the two model steps in order.', answerKind: 'arrangement', arrangementItems: orderItems },
@@ -84,7 +84,7 @@ export function syntheticAssessmentDefinitions(index: CurriculumIndex = syntheti
   const historyId = 'demo:question:cards-order' as const;
   const historyItems = [{ itemId: 'before', label: 'Earlier card' }, { itemId: 'after', label: 'Later card' }];
   const historyQuestion: AssessmentDefinition = { schemaVersion: 1, questionId: historyId, ...history, curriculum,
-    ruleVersion: 'synthetic-assessment-1', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
+    ruleVersion: 'synthetic-assessment-2', reviewStatus: 'synthetic', publicationStatus: 'synthetic_only', availableLanguages: ['en', 'mr'],
     publicByLanguage: {
       en: { questionId: historyId, objectiveId: history.objectiveId,
         prompt: 'Order the fictional event cards.', answerKind: 'arrangement', arrangementItems: historyItems },
@@ -94,7 +94,7 @@ export function syntheticAssessmentDefinitions(index: CurriculumIndex = syntheti
           { itemId: 'after', label: 'नंतरचे कार्ड' }] },
     }, protectedAnswer: { kind: 'arrangement', acceptedOrders: [['before', 'after']] }, feedback, hints,
     misconceptions: [{ id: 'synthetic-chronology-confusion', objectiveId: history.objectiveId,
-      ruleVersion: 'synthetic-assessment-1', answer: { kind: 'arrangement', itemIds: ['after', 'before'] },
+      ruleVersion: 'synthetic-assessment-2', answer: { kind: 'arrangement', itemIds: ['after', 'before'] },
       feedback: { en: 'Look at which fictional card comes earlier.',
         mr: 'कोणते काल्पनिक कार्ड आधी येते ते पाहा.' } }],
   };

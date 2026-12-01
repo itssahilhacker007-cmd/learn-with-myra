@@ -12,7 +12,7 @@ import { createSyntheticBinding, createSyntheticLearner, deleteAuthorizedLearner
 import { applyMigrations, STORAGE_MIGRATIONS } from '../../education/storage/migrations';
 import { applySyntheticProgressEvent, authorizeSyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
 import { createLearningSession, expireOverdueSessions, getOwnedSession, transitionSession } from '../../education/storage/sessionRepo';
-import { openStudentDatabase, type StudentDatabase } from '../../education/storage/sqlite';
+import { openStudentDatabase, StudentDatabase } from '../../education/storage/sqlite';
 import { writeTransaction } from '../../education/storage/transaction';
 
 async function withDatabase(work: (db: StudentDatabase, dir: string) => void | Promise<void>): Promise<void> {
@@ -55,18 +55,45 @@ function rebuildTable(db: StudentDatabase, name: string, change: (sql: string) =
 }
 
 test('fresh schema, migration metadata, SQLite settings and closure', async () => withDatabase((db) => {
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 1);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 2);
   assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
   assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
   assert.equal(db.prepare('PRAGMA synchronous').get()?.synchronous, 2);
   for (const name of ['learners', 'access_bindings', 'learning_sessions', 'learner_revisions', 'objective_progress',
-    'question_issues', 'assessment_attempts', 'activity_runs', 'activity_completions', 'idempotency_ledger']) {
+    'question_issues', 'assessment_attempts', 'assessment_attempt_order',
+    'activity_runs', 'activity_completions', 'idempotency_ledger']) {
     assert.equal(db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name=?").get(name)?.present, 1);
   }
   db.close();
   assert.throws(() => db.prepare('SELECT 1'), /DATABASE_CLOSED/);
 }));
+
+test('v1 learner data survives the v2 attempt-order migration', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'myra-storage-test-'));
+  const dir = path.join(root, 'Learn with MYRA Student');
+  const learningDir = path.join(dir, 'learning');
+  await mkdir(learningDir, { recursive: true });
+  const filename = path.join(learningDir, 'student-learning.sqlite');
+  try {
+    const v1 = new StudentDatabase(new DatabaseSync(filename, { enableForeignKeyConstraints: true }), filename);
+    try {
+      applyMigrations(v1, [STORAGE_MIGRATIONS[0]]);
+      people(v1);
+      assert.equal(v1.prepare('PRAGMA user_version').get()?.user_version, 1);
+    } finally { v1.close(); }
+    const migrated = openStudentDatabase({ studentDataDir: dir });
+    try {
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 2);
+      assert.equal(migrated.prepare('SELECT count(*) AS n FROM learners').get()?.n, SYNTHETIC_LEARNERS.length);
+      assert.equal(migrated.prepare('SELECT count(*) AS n FROM assessment_attempt_order').get()?.n, 0);
+    } finally { migrated.close(); }
+  } finally {
+    if (path.resolve(path.dirname(root)) !== path.resolve(tmpdir())
+      || !path.basename(root).startsWith('myra-storage-test-')) throw new Error('Unsafe fixture cleanup target.');
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('schema ownership foreign keys reject invalid question, attempt, activity and ledger records', async () => withDatabase((db) => {
   const [one, two] = people(db);
@@ -109,8 +136,8 @@ test('nullable CHECK constraints reject missing terminal timestamps and half-pre
 test('migration checksum, history and future version fail closed; failed migration rolls back', async () => withDatabase((db, dir) => {
   applyMigrations(db);
   assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-    { version: 2, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+    { version: 3, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='should_rollback'").get(), undefined);
   db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 1').run('0'.repeat(64));
   db.close();
@@ -164,8 +191,8 @@ test('missing required index and unexpected trigger are safe schema mismatches',
     await withDatabase((db, dir) => {
       change(db);
       assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-        { version: 2, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+        { version: 3, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
       assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'future_test'").get(), undefined);
       db.close();
       assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);

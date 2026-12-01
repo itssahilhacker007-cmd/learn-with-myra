@@ -4,7 +4,13 @@ import { SCHEMA_V1_SQL } from './schema';
 import type { StudentDatabase } from './sqlite';
 
 export interface Migration { readonly version: number; readonly sql: string }
-export const STORAGE_MIGRATIONS: readonly Migration[] = [{ version: 1, sql: SCHEMA_V1_SQL }];
+export const STORAGE_MIGRATIONS: readonly Migration[] = [
+  { version: 1, sql: SCHEMA_V1_SQL },
+  { version: 2, sql: `CREATE TABLE assessment_attempt_order (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES assessment_attempts(attempt_id) ON DELETE CASCADE
+  ) STRICT;` },
+];
 
 export class MigrationError extends Error {
   constructor(readonly code: 'SCHEMA_MISMATCH' | 'FUTURE_SCHEMA' | 'MIGRATION_FAILED') {

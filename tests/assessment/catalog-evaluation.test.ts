@@ -34,6 +34,36 @@ test('synthetic catalog validates scope, rule, accepted answers and public answe
   invalid((items) => { items[0].misconceptions![0].answer = { kind: 'choice', optionId: 'marked-side' }; });
 });
 
+test('every supplied localized feedback, misconception and hint is independently bounded', () => {
+  const index = syntheticCurriculumIndex();
+  const definitions = syntheticAssessmentDefinitions(index);
+  const valid = (change: (items: typeof definitions) => void) => {
+    const copy = structuredClone(definitions); change(copy);
+    return AssessmentCatalog.synthetic(index, copy);
+  };
+  const invalid = (change: (items: typeof definitions) => void) => {
+    assert.throws(() => valid(change), /INVALID_DEFINITION/);
+  };
+  assert.ok(valid(() => {}));
+  const fallback = valid((items) => { delete items[0].feedback.correct.mr; });
+  const definition = fallback.get('demo:question:lamp-a');
+  const selected = selectFeedback(definition, 'mr', { kind: 'correct', score: { earned: 1, possible: 1 } },
+    { kind: 'choice', optionId: 'marked-side' });
+  assert.equal(selected.language, 'en'); assert.equal(selected.fallback, true);
+  invalid((items) => { items[0].feedback.correct.mr = 'x'.repeat(501); });
+  invalid((items) => { items[0].feedback.correct.mr = 42 as never; });
+  invalid((items) => { items[0].feedback.correct.en = 'x'.repeat(501); });
+  invalid((items) => { items[0].feedback.correct.en = [] as never; });
+  invalid((items) => { items[0].feedback.uncertain = {} as never; });
+  invalid((items) => { items[0].feedback.invalid = 'text' as never; });
+  invalid((items) => { items[0].feedback.correct.mr = '  '; });
+  invalid((items) => { Object.assign(items[0].feedback.correct, { hi: 'unsupported' }); });
+  invalid((items) => { items[0].misconceptions![0].feedback.mr = 'x'.repeat(501); });
+  invalid((items) => { items[0].hints![0].text.mr = 7 as never; });
+  invalid((items) => { items[0].feedback.correct.en = 'The correct option is marked-side.'; });
+  assert.ok(valid((items) => { items[0].feedback.correct.en = 'x'.repeat(500); }));
+});
+
 test('choice, text and arrangement evaluation is exact and conservative', () => {
   const catalog = syntheticAssessmentCatalog();
   const choice = catalog.get('demo:question:lamp-a'); const en = catalog.scope(choice, 'en');

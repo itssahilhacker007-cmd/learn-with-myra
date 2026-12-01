@@ -126,6 +126,39 @@ test('five distinct synthetic questions can establish provisional mastery withou
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions').get()?.n, 0);
   }));
 
+test('equal-timestamp retries cannot inflate mastery; a later corrected question can', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const one = learners[0]; const service = new AssessmentService(db,
+      new LearningService(db, SYNTHETIC_LEDGER, () => 1_500), syntheticAssessmentCatalog(index));
+    const submit = (questionId: typeof SYNTHETIC_MASTERY_QUESTION_IDS[number], correct: boolean) => {
+      service.issue(one.context, one.sessionId, questionId, 5_000);
+      const wrong = questionId === 'demo:question:lamp-text'
+        ? { kind: 'text' as const, text: 'far side' }
+        : { kind: 'arrangement' as const, itemIds: ['name', 'look'] };
+      const request = { questionId, answer: correct ? answer(questionId) : wrong,
+        clientRequestId: randomUUID() };
+      const result = service.submit(one.context, one.sessionId, request);
+      assert.equal(result.kind, 'graded');
+      assert.deepEqual(service.submit(one.context, one.sessionId, request), result);
+    };
+    for (const [i, questionId] of SYNTHETIC_MASTERY_QUESTION_IDS.entries()) submit(questionId, i < 3);
+    for (let i = 0; i < 5; i++) submit(SYNTHETIC_MASTERY_QUESTION_IDS[0], true);
+    const current = () => getOwnedProgress(db, one.context, index.digest);
+    assert.equal(current().objectives.find((item) => item.objective_id === 'demo:objective:describe-light')?.state,
+      'practiced');
+    assert.equal(current().revision, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempts').get()?.n, 10);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assessment_attempt_order').get()?.n, 10);
+    assert.equal(db.prepare('SELECT count(DISTINCT submitted_at_ms) AS n FROM assessment_attempts').get()?.n, 1);
+    submit('demo:question:lamp-text', true);
+    assert.equal(current().objectives.find((item) => item.objective_id === 'demo:objective:describe-light')?.state,
+      'mastered');
+    assert.equal(current().revision, 2);
+    const ordering = db.prepare('SELECT sequence FROM assessment_attempt_order ORDER BY sequence').all();
+    assert.deepEqual(ordering.map((row) => row.sequence), Array.from({ length: 11 }, (_, i) => i + 1));
+    assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions').get()?.n, 0);
+  }));
+
 test('forced terminal failure rolls back attempt, issue consumption, progress and ledger', async () =>
   withSyntheticLearningDatabase(({ db, learners, index }) => {
     const one = learners[0]; const service = new AssessmentService(db,
