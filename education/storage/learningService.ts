@@ -138,6 +138,12 @@ export class LearningService {
 
   recordValidatedAnswer(context: AuthorizedLearnerContext, catalog: QuestionCatalog, sessionId: string,
     request: SubmitAnswerRequest, outcome: SyntheticAssessmentOutcome): SubmitAnswerResponse {
+    return this.recordAssessedAnswer(context, catalog, sessionId, request, () => outcome);
+  }
+
+  /** Runs a trusted, synchronous assessment decision only for a new idempotency reservation. */
+  recordAssessedAnswer(context: AuthorizedLearnerContext, catalog: QuestionCatalog, sessionId: string,
+    request: SubmitAnswerRequest, decide: (nowMs: number) => SyntheticAssessmentOutcome): SubmitAnswerResponse {
     const key: LedgerKey = { operation: 'assessment_answer', resourceId: sessionId,
       clientRequestId: request.clientRequestId };
     return writeTransaction(this.db, () => {
@@ -146,6 +152,7 @@ export class LearningService {
         { questionId: request.questionId, answer: request.answer }, nowMs, isSubmitAnswerResponse);
       if (reservation.kind === 'busy') throw new LearningServiceError('BUSY');
       if (reservation.kind === 'replay') return reservation.response;
+      const outcome = decide(nowMs);
       const response = recordAssessmentInTransaction(this.db, context, catalog, sessionId,
         request.questionId, request.answer, outcome, nowMs);
       finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
