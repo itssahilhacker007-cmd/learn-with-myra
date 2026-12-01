@@ -83,12 +83,9 @@ test('binding is atomic, mismatched definitions fail closed, and committed repla
       .complete(owner.context, run.activityRunId, request), result);
     assert.equal(db.prepare('SELECT count(*) AS n FROM activity_completions WHERE run_id = ?')
       .get(run.activityRunId)?.n, 1);
-    db.prepare('DELETE FROM activity_run_definitions WHERE run_id = ?').run(run.activityRunId);
-    assert.deepEqual(new EducationalActivityService(db, learning, changed)
-      .complete(owner.context, run.activityRunId, request), result);
     assert.throws(() => new EducationalActivityService(db, learning, original)
       .complete(owner.context, run.activityRunId, { ...request, clientRequestId: randomUUID() }),
-    /DEFINITION_UNAVAILABLE/);
+    /ACTIVITY_ALREADY_COMPLETED/);
   }));
 
 test('legacy unbound active run remains protected and cannot be recovered',
@@ -117,6 +114,63 @@ test('binding insertion failure rolls back the new run', async () => withSynthet
     .get(owner.sessionId)?.n, 0);
   db.execTrusted('DROP TRIGGER synthetic_binding_failure');
 }));
+
+test('SQLite rejects binding update, upsert, replace, and delete while preserving the original definition',
+  async () => withSyntheticLearningDatabase(({ db, index, learners }) => {
+    const owner = learners[0];
+    const original = catalog(index).forLanguage('en');
+    const changed = catalog(index, (items) => {
+      const item = items.find((entry) => entry.questionId === 'demo:question:lamp-text')!;
+      if (item.protectedAnswer.kind === 'text') item.protectedAnswer.acceptedVariants.en!.push('alternate fictional answer');
+    }).forLanguage('en');
+    const run = getOrStartActivity(db, owner.context, original, owner.sessionId, activityId, 1_500);
+    const fingerprint = original.fingerprint(activityId);
+    const replacement = changed.fingerprint(activityId);
+    assert.notEqual(replacement, fingerprint);
+    const binding = () => db.prepare('SELECT fingerprint FROM activity_run_definitions WHERE run_id = ?')
+      .get(run.activityRunId)?.fingerprint;
+    assert.equal(binding(), fingerprint);
+    for (const mutation of [
+      () => db.prepare('UPDATE activity_run_definitions SET fingerprint = ? WHERE run_id = ?')
+        .run(replacement, run.activityRunId),
+      () => db.prepare('UPDATE activity_run_definitions SET learner_id = ? WHERE run_id = ?')
+        .run(learners[1].learnerId, run.activityRunId),
+      () => db.prepare('UPDATE activity_run_definitions SET run_id = ? WHERE run_id = ?')
+        .run(`run:${randomUUID()}`, run.activityRunId),
+      () => db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint)
+        VALUES (?, ?, ?) ON CONFLICT(learner_id, run_id) DO UPDATE SET fingerprint = excluded.fingerprint`)
+        .run(owner.learnerId, run.activityRunId, replacement),
+      () => db.prepare(`INSERT OR REPLACE INTO activity_run_definitions(learner_id, run_id, fingerprint)
+        VALUES (?, ?, ?)`).run(owner.learnerId, run.activityRunId, replacement),
+      () => db.prepare('DELETE FROM activity_run_definitions WHERE run_id = ?').run(run.activityRunId),
+      () => db.prepare('DELETE FROM activity_runs WHERE run_id = ?').run(run.activityRunId),
+      () => db.prepare(`INSERT OR REPLACE INTO activity_runs
+        SELECT * FROM activity_runs WHERE run_id = ?`).run(run.activityRunId),
+    ]) {
+      assert.throws(mutation, /immutable activity binding/);
+      assert.equal(binding(), fingerprint);
+    }
+    db.execTrusted('BEGIN IMMEDIATE');
+    try {
+      assert.throws(() => db.prepare('DELETE FROM activity_run_definitions WHERE run_id = ?')
+        .run(run.activityRunId), /immutable activity binding/);
+      assert.throws(() => db.prepare(`INSERT INTO activity_run_definitions(learner_id, run_id, fingerprint)
+        VALUES (?, ?, ?)`).run(owner.learnerId, run.activityRunId, replacement), /immutable activity binding/);
+    } finally { db.execTrusted('ROLLBACK'); }
+    assert.equal(binding(), fingerprint);
+    assert.deepEqual(getOrStartActivity(db, owner.context, original, owner.sessionId, activityId, 1_500), run);
+    assert.throws(() => getOrStartActivity(db, owner.context, changed,
+      owner.sessionId, activityId, 1_500), /INCONSISTENT_RUNS/);
+    const learning = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    assert.throws(() => new EducationalActivityService(db, learning,
+      catalog(index, (items) => {
+        const item = items.find((entry) => entry.questionId === 'demo:question:lamp-text')!;
+        if (item.protectedAnswer.kind === 'text') item.protectedAnswer.acceptedVariants.en!.push('alternate fictional answer');
+      })).complete(owner.context, run.activityRunId, request), /DEFINITION_UNAVAILABLE/);
+    assert.equal(db.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get(run.activityRunId)?.state, 'active');
+    assert.deepEqual(new EducationalActivityService(db, learning, catalog(index))
+      .complete(owner.context, run.activityRunId, request).score, { earned: 3, possible: 3 });
+  }));
 
 test('binding and lifecycle marker cascade on learner deletion without entering the learner export',
   async () => withSyntheticLearningDatabase(({ db, index, learners }) => {

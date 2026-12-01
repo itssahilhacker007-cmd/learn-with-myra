@@ -134,6 +134,39 @@ test('v2 historical activity data survives v3 without invented definition bindin
   }
 });
 
+test('the earlier draft-v3 checksum fails closed without replacing its database', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'myra-storage-test-'));
+  const dir = path.join(root, 'Learn with MYRA Student');
+  const learningDir = path.join(dir, 'learning');
+  await mkdir(learningDir, { recursive: true });
+  const filename = path.join(learningDir, 'student-learning.sqlite');
+  const current = STORAGE_MIGRATIONS[2].sql;
+  const start = current.indexOf('CREATE TRIGGER activity_binding_no_duplicate');
+  const end = current.indexOf('CREATE TABLE learner_protection_epochs');
+  assert.ok(start > 0 && end > start);
+  const draft = current.slice(0, start) + current.slice(end);
+  const old = new StudentDatabase(new DatabaseSync(filename, { enableForeignKeyConstraints: true }), filename);
+  try {
+    applyMigrations(old, [...STORAGE_MIGRATIONS.slice(0, 2), { version: 3, sql: draft }]);
+    people(old);
+    assert.equal(old.prepare('PRAGMA user_version').get()?.user_version, 3);
+  } finally { old.close(); }
+  try {
+    assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
+    const raw = new DatabaseSync(filename);
+    try {
+      assert.equal(raw.prepare('SELECT count(*) AS n FROM learners').get()?.n, SYNTHETIC_LEARNERS.length);
+      assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(raw.prepare('SELECT checksum FROM schema_migrations WHERE version = 3').get()?.checksum,
+        createHash('sha256').update(`3\n${draft}`).digest('hex'));
+    } finally { raw.close(); }
+  } finally {
+    if (path.resolve(path.dirname(root)) !== path.resolve(tmpdir())
+      || !path.basename(root).startsWith('myra-storage-test-')) throw new Error('Unsafe fixture cleanup target.');
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('schema ownership foreign keys reject invalid question, attempt, activity and ledger records', async () => withDatabase((db) => {
   const [one, two] = people(db);
   const index = syntheticCurriculumIndex();
@@ -219,6 +252,12 @@ test('missing table is a safe schema mismatch; records survive and failed open r
 test('missing required index and unexpected trigger are safe schema mismatches', async () => {
   for (const change of [
     (db: StudentDatabase) => db.execTrusted('DROP INDEX objective_progress_owner_digest_idx'),
+    (db: StudentDatabase) => db.execTrusted('DROP TRIGGER activity_binding_no_update'),
+    (db: StudentDatabase) => {
+      db.execTrusted('DROP TRIGGER activity_binding_no_direct_delete');
+      db.execTrusted(`CREATE TRIGGER activity_binding_no_direct_delete BEFORE DELETE ON activity_run_definitions
+        BEGIN SELECT 1; END`);
+    },
     (db: StudentDatabase) => {
       db.execTrusted('DROP INDEX question_issues_outstanding_idx');
       db.execTrusted(`CREATE UNIQUE INDEX question_issues_outstanding_idx

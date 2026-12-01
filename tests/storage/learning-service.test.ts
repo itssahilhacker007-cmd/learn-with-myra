@@ -160,6 +160,37 @@ test('an activity that starts and ends during inference still invalidates the un
     assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
   }));
 
+test('a second SQLite connection cannot hide a start-and-finish activity transition from inference', async () =>
+  withSyntheticLearningDatabase(async ({ db, dir, learners, index }) => {
+    let release: (() => void) | undefined;
+    const teacher = { teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, false);
+      return new Promise<{ response: TeachingResponse }>((resolve) => {
+        release = () => resolve({ response: response(input.backend) });
+      });
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const before = assessmentProtectionSnapshot(db, learners[0].context, 1_500);
+    const pending = service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy);
+    const other = openStudentDatabase({ studentDataDir: dir });
+    try {
+      const context = new SyntheticIdentityResolver(other,
+        { bindingKey: learners[0].bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+      const run = new LearningService(other, SYNTHETIC_LEDGER, () => 1_500)
+        .startAuthorizedActivity(context, syntheticActivityCatalog(index),
+          learners[0].sessionId, 'demo:activity:lamp-marks');
+      other.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = 1600 WHERE run_id = ?")
+        .run(run.activityRunId);
+    } finally { other.close(); }
+    const after = assessmentProtectionSnapshot(db, learners[0].context, 1_500);
+    assert.deepEqual(after.activeIds, before.activeIds);
+    assert.ok(after.epoch > before.epoch);
+    release?.();
+    await assert.rejects(pending, /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
+  }));
+
 test('one terminal activity cannot clear another active run; expired sessions cease protection', async () =>
   withSyntheticLearningDatabase(({ db, learners, index }) => {
     const owner = learners[0];
