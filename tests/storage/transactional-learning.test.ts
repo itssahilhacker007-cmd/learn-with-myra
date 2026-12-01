@@ -332,7 +332,7 @@ test('activity outcome is bound to its run and rule version', async () =>
     const one = learners[0]; const catalog = syntheticActivityCatalog(index);
     const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
     const first = service.startAuthorizedActivity(one.context, catalog, one.sessionId, 'demo:activity:lamp-marks');
-    const second = service.startAuthorizedActivity(one.context, catalog, one.sessionId, 'demo:activity:lamp-marks');
+    const second = service.startAuthorizedActivity(one.context, catalog, one.topicWideSessionId, 'demo:activity:lamp-marks');
     const outcome = authorizeSyntheticActivityOutcome(db, one.context, catalog, first.activityRunId,
       ACTIVITY_REQUEST, { completion: 'complete', feedback: 'Done.', remainingQuestionIds: [],
         score: { earned: 1, possible: 1 } }, 1_500);

@@ -1,6 +1,6 @@
 import type { Request } from 'express';
-import type { StudentAnswer, SubmitAnswerRequest, StartSessionRequest,
-  PostMessageRequest, RequestTeachingRequest, Language } from '../../shared/education/contracts.v1';
+import type { StudentAnswer, SubmitAnswerRequest, StartSessionRequest, StartActivityRequest,
+  CompleteActivityRequest, SelectAssetRequest, PostMessageRequest, RequestTeachingRequest, Language } from '../../shared/education/contracts.v1';
 
 export class RequestValidationError extends Error {}
 const id = (kind: string) => new RegExp(`^[A-Za-z0-9_-]+:${kind}:[A-Za-z0-9_-]{1,120}$`);
@@ -16,6 +16,10 @@ export function sessionId(value: unknown): string {
 export function questionIssueId(value: unknown): `issue:${string}` {
   if (typeof value !== 'string' || !value.startsWith('issue:') || !uuid.test(value.slice(6))) throw new RequestValidationError();
   return value as `issue:${string}`;
+}
+export function activityRunId(value: unknown): `run:${string}` {
+  if (typeof value !== 'string' || !value.startsWith('run:') || !uuid.test(value.slice(4))) throw new RequestValidationError();
+  return value as `run:${string}`;
 }
 export function query(req: Request, allowed: string[]): URLSearchParams {
   const params = new URL(req.originalUrl, 'http://127.0.0.1').searchParams;
@@ -52,10 +56,8 @@ export function teaching(value: unknown): RequestTeachingRequest {
   return { conceptId: identifier(row.conceptId, 'concept') as RequestTeachingRequest['conceptId'],
     intent: row.intent, ...(row.hintLevel === undefined ? {} : { hintLevel: row.hintLevel as 1 | 2 | 3 }) };
 }
-export function answer(value: unknown): SubmitAnswerRequest {
-  const row = object(value, ['questionId', 'questionIssueId', 'answer', 'clientRequestId']);
-  if (typeof row.clientRequestId !== 'string' || !uuid.test(row.clientRequestId)) throw new RequestValidationError();
-  const item = object(row.answer, ['kind'], ['optionId', 'text', 'itemIds']);
+function studentAnswer(value: unknown): StudentAnswer {
+  const item = object(value, ['kind'], ['optionId', 'text', 'itemIds']);
   let response: StudentAnswer;
   if (item.kind === 'choice') {
     object(item, ['kind', 'optionId']);
@@ -72,6 +74,36 @@ export function answer(value: unknown): SubmitAnswerRequest {
       || new Set(item.itemIds).size !== item.itemIds.length) throw new RequestValidationError();
     response = { kind: 'arrangement', itemIds: item.itemIds };
   } else throw new RequestValidationError();
+  return response;
+}
+export function answer(value: unknown): SubmitAnswerRequest {
+  const row = object(value, ['questionId', 'questionIssueId', 'answer', 'clientRequestId']);
+  if (typeof row.clientRequestId !== 'string' || !uuid.test(row.clientRequestId)) throw new RequestValidationError();
   return { questionId: identifier(row.questionId, 'question') as SubmitAnswerRequest['questionId'],
-    questionIssueId: questionIssueId(row.questionIssueId), answer: response, clientRequestId: row.clientRequestId };
+    questionIssueId: questionIssueId(row.questionIssueId), answer: studentAnswer(row.answer), clientRequestId: row.clientRequestId };
+}
+export function selectAssetRequest(value: unknown): SelectAssetRequest {
+  const row = object(value, ['topicId', 'requestedLanguage', 'purpose'], ['conceptId']);
+  if (row.purpose !== 'explain' && row.purpose !== 'hint' && row.purpose !== 'review') throw new RequestValidationError();
+  return { topicId: identifier(row.topicId, 'topic') as SelectAssetRequest['topicId'],
+    requestedLanguage: language(row.requestedLanguage), purpose: row.purpose,
+    ...(row.conceptId === undefined ? {} : { conceptId: identifier(row.conceptId, 'concept') as SelectAssetRequest['conceptId'] }) };
+}
+export function startActivityRequest(value: unknown): StartActivityRequest {
+  const row = object(value, ['sessionId', 'activityId']);
+  return { sessionId: sessionId(row.sessionId) as StartActivityRequest['sessionId'],
+    activityId: identifier(row.activityId, 'activity') as StartActivityRequest['activityId'] };
+}
+export function completeActivityRequest(value: unknown): CompleteActivityRequest {
+  const row = object(value, ['clientRequestId', 'responses', 'completion']);
+  if (typeof row.clientRequestId !== 'string' || !uuid.test(row.clientRequestId)
+    || (row.completion !== 'complete' && row.completion !== 'incomplete')
+    || !Array.isArray(row.responses) || row.responses.length > 20) throw new RequestValidationError();
+  const responses = row.responses.map((value) => {
+    const item = object(value, ['questionId', 'answer']);
+    return { questionId: identifier(item.questionId, 'question') as CompleteActivityRequest['responses'][number]['questionId'],
+      answer: studentAnswer(item.answer) };
+  });
+  if (new Set(responses.map((item) => item.questionId)).size !== responses.length) throw new RequestValidationError();
+  return { clientRequestId: row.clientRequestId, completion: row.completion, responses };
 }

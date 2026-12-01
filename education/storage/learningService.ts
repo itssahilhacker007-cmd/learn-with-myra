@@ -165,6 +165,12 @@ export class LearningService {
 
   recordActivityCompletion(context: AuthorizedLearnerContext, catalog: ActivityCatalog, runId: string,
     request: CompleteActivityRequest, outcome: SyntheticActivityOutcome): CompleteActivityResponse {
+    return this.recordEvaluatedActivity(context, catalog, runId, request, () => outcome);
+  }
+
+  /** The trusted outcome is created only after a fresh reservation; committed retries bypass reauthorization. */
+  recordEvaluatedActivity(context: AuthorizedLearnerContext, catalog: ActivityCatalog, runId: string,
+    request: CompleteActivityRequest, decide: (nowMs: number) => SyntheticActivityOutcome): CompleteActivityResponse {
     const key: LedgerKey = { operation: 'activity_complete', resourceId: runId,
       clientRequestId: request.clientRequestId };
     return writeTransaction(this.db, () => {
@@ -173,6 +179,7 @@ export class LearningService {
         { completion: request.completion, responses: request.responses }, nowMs, isCompleteActivityResponse);
       if (reservation.kind === 'busy') throw new LearningServiceError('BUSY');
       if (reservation.kind === 'replay') return reservation.response;
+      const outcome = decide(nowMs);
       const response = completeActivityInTransaction(this.db, context, catalog, runId, request, outcome, nowMs);
       finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
         nowMs, 200, response, isCompleteActivityResponse);

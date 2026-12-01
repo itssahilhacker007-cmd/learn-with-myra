@@ -12,7 +12,7 @@ import { writeTransaction } from './transaction';
 
 export class ActivityError extends Error {
   constructor(readonly code: 'INVALID_ACTIVITY' | 'RUN_NOT_FOUND' | 'RUN_NOT_ACTIVE'
-    | 'INVALID_OUTCOME' | 'ACTIVITY_ALREADY_COMPLETED') { super(code); }
+    | 'INVALID_OUTCOME' | 'ACTIVITY_ALREADY_COMPLETED' | 'INCONSISTENT_RUNS') { super(code); }
 }
 
 export interface BackendActivity {
@@ -68,25 +68,42 @@ export function getOwnedRun(db: StudentDatabase, context: AuthorizedLearnerConte
 
 export function startActivity(db: StudentDatabase, context: AuthorizedLearnerContext,
   catalog: ActivityCatalog, sessionId: string, activityId: ActivityId, nowMs: number): StartActivityResponse {
-  const learnerId = requireAuthorizedLearner(db, context);
-  const entry = catalog.get(activityId);
-  const runId = `run:${randomUUID()}` as const;
-  writeTransaction(db, () => {
+  return getOrStartActivity(db, context, catalog, sessionId, activityId, nowMs);
+}
+
+/** Session-wide start recovery, serialized across database connections. */
+export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearnerContext,
+  catalog: ActivityCatalog, sessionId: string, activityId: ActivityId, nowMs: number): StartActivityResponse {
+  return writeTransaction(db, () => {
+    const learnerId = requireAuthorizedLearner(db, context);
     const session = requireActiveCurriculumSession(db, context, sessionId, catalog.index, nowMs);
+    const entry = catalog.get(activityId);
     for (const objectiveId of entry.game.objectiveIds) {
       catalog.index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
         topicId: session.topicId, objectiveId });
-      if (session.objectiveId !== null && session.objectiveId !== objectiveId) {
-        throw new ActivityError('INVALID_ACTIVITY');
-      }
+      if (session.objectiveId !== null && session.objectiveId !== objectiveId) throw new ActivityError('INVALID_ACTIVITY');
     }
-    db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
-      curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(runId, learnerId, sessionId,
-      entry.game.activityId, entry.game.gameId, catalog.index.digest, entry.activityRuleVersion, nowMs, nowMs);
+    const active = db.prepare(`SELECT run_id, game_id, curriculum_digest, activity_rule_version
+      FROM activity_runs WHERE learner_id = ? AND session_id = ? AND activity_id = ? AND state = 'active'`)
+      .all(learnerId, sessionId, activityId) as Array<Record<string, unknown>>;
+    if (active.length > 1) throw new ActivityError('INCONSISTENT_RUNS');
+    let runId: string;
+    if (active.length === 1) {
+      const current = active[0];
+      if (current.game_id !== entry.game.gameId || current.curriculum_digest !== catalog.index.digest
+        || current.activity_rule_version !== entry.activityRuleVersion) throw new ActivityError('INCONSISTENT_RUNS');
+      runId = current.run_id as string;
+    } else {
+      runId = `run:${randomUUID()}`;
+      db.prepare(`INSERT INTO activity_runs(run_id, learner_id, session_id, activity_id, game_id,
+        curriculum_digest, activity_rule_version, state, started_at_ms, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(runId, learnerId, sessionId,
+        entry.game.activityId, entry.game.gameId, catalog.index.digest, entry.activityRuleVersion, nowMs, nowMs);
+    }
+    return { activityRunId: runId as StartActivityResponse['activityRunId'],
+      sessionId: sessionId as StartActivityResponse['sessionId'], activityId,
+      gameId: entry.game.gameId, questions: structuredClone(Array.from(entry.questions)), state: 'active' };
   });
-  return { activityRunId: runId, sessionId: sessionId as StartActivityResponse['sessionId'],
-    activityId, gameId: entry.game.gameId, questions: structuredClone(Array.from(entry.questions)), state: 'active' };
 }
 
 const issued = new WeakMap<object, { db: StudentDatabase; learnerId: string; runId: string;
