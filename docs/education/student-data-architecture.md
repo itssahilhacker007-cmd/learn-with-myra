@@ -24,6 +24,8 @@ All learner-facing repository reads use the authorized learner ID. The identity 
 
 ## Migrations and transactions
 
+The corrected unreleased v3 migration checksum is `ba5570e5cccafeeba0e32404622d33b3ed60330764b6e9c60230d363eea551f3` (SHA-256 of the version, a newline, and the exact v3 SQL). This value is integrity metadata, not a credential.
+
 The amended unreleased v3 migration also creates a STRICT `historical_activity_runs` classification table and records every pre-v3 run before enabling its guards. The classification is immutable while its parent run exists. A new authorized run inserts its validated binding first, then the run in the same write transaction using a deferred composite foreign key. An unbound run inserted through another database path is classified immediately and cannot later acquire a binding. Direct marker changes, marker or parent replacement, and late binding of a classified run are rejected. Authorized learner deletion still cascades both kinds of integrity metadata. This amendment changes only the unreleased v3 checksum; databases written by either earlier draft-v3 variant fail closed without rewriting stored checksums or deleting records.
 
 Direct deletion or replacement of a bound run is also rejected while its learner exists. Authorized learner deletion cascades the run and its binding.
