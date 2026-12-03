@@ -5,6 +5,9 @@ import { catalogRoutes } from './catalogRoutes';
 import { sessionRoutes } from './sessionRoutes';
 import { teachingRoutes } from './teachingRoutes';
 import { assessmentRoutes } from './assessmentRoutes';
+import { assetRoutes } from './assetRoutes';
+import { activityRoutes } from './activityRoutes';
+import { progressRoutes } from './progressRoutes';
 import { educationError } from './errors';
 
 export function educationRouter(services: EducationApiServices,
@@ -23,6 +26,9 @@ export function educationRouter(services: EducationApiServices,
   router.use(sessionRoutes(services));
   router.use(teachingRoutes(services, track, release));
   router.use(assessmentRoutes(services));
+  router.use(assetRoutes(services));
+  router.use(activityRoutes(services));
+  router.use(progressRoutes(services));
   router.use(educationError);
   return router;
 }

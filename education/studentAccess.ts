@@ -15,14 +15,20 @@ const STUDENT_ROUTES: ReadonlyArray<{ method: string; path: string; launchRequir
   { method: 'POST', path: '/api/education/v1/sessions/:sessionId/teaching', launchRequired: true },
   { method: 'GET', path: '/api/education/v1/sessions/:sessionId/questions', launchRequired: true },
   { method: 'POST', path: '/api/education/v1/sessions/:sessionId/answers', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/assets/select', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/activities/start', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/activities/:activityRunId/complete', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/progress', launchRequired: true },
   { method: 'GET', path: '/', launchRequired: false },
   { method: 'GET', path: '/student.html', launchRequired: false },
 ];
 const STUDENT_ASSET_PATH = /^\/assets\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const sessionSegment = 'session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const runSegment = 'run:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 function matchesRoute(pattern: string, actual: string): boolean {
   if (!pattern.includes(':')) return pattern === actual;
   const expression = pattern.split('/').map((part) => part === ':sessionId' ? sessionSegment
+    : part === ':activityRunId' ? runSegment
     : part === ':chapterId' ? '[A-Za-z0-9_-]+:chapter:[A-Za-z0-9_-]+'
       : part === ':topicId' ? '[A-Za-z0-9_-]+:topic:[A-Za-z0-9_-]+' : part).join('/');
   return new RegExp(`^${expression}$`).test(actual);

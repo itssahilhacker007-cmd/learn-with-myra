@@ -11,6 +11,10 @@ import { createSyntheticLearner } from './storage/learnerRepo';
 import { LearningService } from './storage/learningService';
 import { AssessmentService } from './assessment/service';
 import { CurriculumTeachingService } from './curriculum/teachingService';
+import { AssetCatalog } from './assets/catalog';
+import { EducationalActivityCatalog } from './activities/catalog';
+import { EducationalActivityService } from './activities/service';
+import { syntheticAssetManifests, syntheticActivityDefinitions } from '../fixtures/education/extended-api.synthetic';
 import type { EducationApiServices } from './api/types';
 
 export interface StudentServerOptions {
@@ -66,8 +70,12 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
       const catalog = syntheticApiCatalog();
       const learning = new LearningService(db, { secret: config.ledgerSecret,
         retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 }, clock);
+      const assets = new AssetCatalog(catalog.index, syntheticAssetManifests());
+      const activities = new EducationalActivityCatalog(catalog.index, catalog.assessment,
+        syntheticActivityDefinitions(catalog.index, catalog.assessment));
       services = { ...catalog, db, identity, learning, clock,
         assessmentService: new AssessmentService(db, learning, catalog.assessment),
+        assets, activityService: new EducationalActivityService(db, learning, activities),
         teacher: config.teacher ?? new CurriculumTeachingService(catalog.index) };
     } catch (error) { db.close(); throw error; }
   }

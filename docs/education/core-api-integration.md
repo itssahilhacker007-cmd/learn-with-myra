@@ -16,7 +16,7 @@ POST requests use `Content-Type: application/json`. The body limit is 8 KiB. Res
 | POST | `/api/education/v1/sessions` | `StartSessionRequest` | `StartSessionResponse` (201) |
 | POST | `/api/education/v1/sessions/:sessionId/messages` | `PostMessageRequest` | `TeachingResponse` |
 | POST | `/api/education/v1/sessions/:sessionId/teaching` | `RequestTeachingRequest` | `TeachingResponse` |
-| GET | `/api/education/v1/sessions/:sessionId/questions?objectiveId=` | Optional objective ID | `QuestionDelivery` |
+| GET | `/api/education/v1/sessions/:sessionId/questions?objectiveId=` | Optional objective ID | `GetQuestionResponse` |
 | POST | `/api/education/v1/sessions/:sessionId/answers` | `SubmitAnswerRequest` | `SubmitAnswerResponse` |
 
 The exact public types are in [`shared/education/contracts.v1.ts`](../../shared/education/contracts.v1.ts). All IDs come from the catalog or a backend response. A session is active for at most one hour in this synthetic slice. The server generates its ID and binds it to the current curriculum package, content version, digest and backend learner. Expired or terminal sessions reject learning operations. The current synthetic package has no lessons, so `lessonId` is rejected.

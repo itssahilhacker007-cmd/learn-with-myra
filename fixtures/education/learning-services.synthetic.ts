@@ -63,7 +63,7 @@ export function syntheticActivityCatalog(index = syntheticCurriculumIndex()): Ac
       prompt: 'Which mark faces the fixed lamp in this fictional model?', answerKind: 'choice',
       options: [{ optionId: 'marked-side', label: 'The facing mark' },
         { optionId: 'far-side', label: 'The far mark' }] }],
-  }]);
+  }], 'synthetic-test-public-only');
 }
 
 export function alternateSyntheticIndex(): CurriculumIndex {

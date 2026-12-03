@@ -5,9 +5,10 @@ import type { BackendTeachingContext } from '../../education/curriculum/types';
 import type { TeachingRequest } from '../../education/teaching/types';
 import { SyntheticIdentityResolver } from '../../education/storage/identity';
 import { LearningService } from '../../education/storage/learningService';
+import { assessmentProtectionSnapshot } from '../../education/storage/assessmentProtection';
 import { getOwnedProgress } from '../../education/storage/progressRepo';
 import { openStudentDatabase } from '../../education/storage/sqlite';
-import { REQUEST_IDS, SYNTHETIC_LEDGER, syntheticQuestionCatalog,
+import { REQUEST_IDS, SYNTHETIC_LEDGER, syntheticActivityCatalog, syntheticQuestionCatalog,
   withSyntheticLearningDatabase } from '../../fixtures/education/learning-services.synthetic';
 import { SYNTHETIC_STORAGE_SECRET } from '../../fixtures/education/storage.synthetic';
 
@@ -97,6 +98,115 @@ test('an active issued question forces protected teaching even if the caller fla
     const relaxed = { ...policy, assessment: { protected: false } };
     await service.handleTeachingMessage(learners[0].context, index, teacher,
       learners[0].sessionId, REQUEST_IDS.first, request, relaxed);
+  }));
+
+test('an active activity protects teaching in another owned session but not another learner', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const catalog = syntheticActivityCatalog(index);
+    const run = service.startAuthorizedActivity(learners[0].context, catalog,
+      learners[0].sessionId, 'demo:activity:lamp-marks');
+    assert.equal(assessmentProtectionSnapshot(db, learners[0].context, 1_500).activeIds.length, 1);
+    assert.equal(assessmentProtectionSnapshot(db, learners[1].context, 1_500).activeIds.length, 0);
+    const teacher = { async teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, true);
+      assert.equal(db.isTransaction, false);
+      return { response: response(input.backend) };
+    } };
+    await service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy);
+    await service.handleExplicitTeachingAction(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, request, policy);
+    db.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = ? WHERE run_id = ?")
+      .run(1_600, run.activityRunId);
+    assert.equal(assessmentProtectionSnapshot(db, learners[0].context, 1_600).activeIds.length, 0);
+  }));
+
+test('an active activity withholds a previously committed unrestricted teaching replay', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const teacher = { async teach(input: { backend: BackendTeachingContext }) {
+      return { response: response(input.backend) };
+    } };
+    await service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy);
+    service.startAuthorizedActivity(learners[0].context, syntheticActivityCatalog(index),
+      learners[0].sessionId, 'demo:activity:lamp-marks');
+    await assert.rejects(() => service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy), /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare("SELECT state FROM idempotency_ledger WHERE operation = 'teaching_message'")
+      .get()?.state, 'completed');
+  }));
+
+test('an activity that starts and ends during inference still invalidates the unrestricted response', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    let release: (() => void) | undefined;
+    const teacher = { teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, false);
+      return new Promise<{ response: TeachingResponse }>((resolve) => {
+        release = () => resolve({ response: response(input.backend) });
+      });
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const pending = service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy);
+    const run = service.startAuthorizedActivity(learners[0].context, syntheticActivityCatalog(index),
+      learners[0].sessionId, 'demo:activity:lamp-marks');
+    db.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = ? WHERE run_id = ?")
+      .run(1_600, run.activityRunId);
+    assert.equal(assessmentProtectionSnapshot(db, learners[0].context, 1_600).activeIds.length, 0);
+    release?.();
+    await assert.rejects(pending, /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
+  }));
+
+test('a second SQLite connection cannot hide a start-and-finish activity transition from inference', async () =>
+  withSyntheticLearningDatabase(async ({ db, dir, learners, index }) => {
+    let release: (() => void) | undefined;
+    const teacher = { teach(input: { backend: BackendTeachingContext }) {
+      assert.equal(input.backend.assessment.protected, false);
+      return new Promise<{ response: TeachingResponse }>((resolve) => {
+        release = () => resolve({ response: response(input.backend) });
+      });
+    } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const before = assessmentProtectionSnapshot(db, learners[0].context, 1_500);
+    const pending = service.handleTeachingMessage(learners[0].context, index, teacher,
+      learners[0].topicWideSessionId, REQUEST_IDS.first, request, policy);
+    const other = openStudentDatabase({ studentDataDir: dir });
+    try {
+      const context = new SyntheticIdentityResolver(other,
+        { bindingKey: learners[0].bindingKey, secret: SYNTHETIC_STORAGE_SECRET }).resolve();
+      const run = new LearningService(other, SYNTHETIC_LEDGER, () => 1_500)
+        .startAuthorizedActivity(context, syntheticActivityCatalog(index),
+          learners[0].sessionId, 'demo:activity:lamp-marks');
+      other.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = 1600 WHERE run_id = ?")
+        .run(run.activityRunId);
+    } finally { other.close(); }
+    const after = assessmentProtectionSnapshot(db, learners[0].context, 1_500);
+    assert.deepEqual(after.activeIds, before.activeIds);
+    assert.ok(after.epoch > before.epoch);
+    release?.();
+    await assert.rejects(pending, /INVALID_TEACHING_RESPONSE/);
+    assert.equal(db.prepare('SELECT state FROM idempotency_ledger').get()?.state, 'failed');
+  }));
+
+test('one terminal activity cannot clear another active run; expired sessions cease protection', async () =>
+  withSyntheticLearningDatabase(({ db, learners, index }) => {
+    const owner = learners[0];
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const catalog = syntheticActivityCatalog(index);
+    const first = service.startAuthorizedActivity(owner.context, catalog,
+      owner.sessionId, 'demo:activity:lamp-marks');
+    const second = service.startAuthorizedActivity(owner.context, catalog,
+      owner.topicWideSessionId, 'demo:activity:lamp-marks');
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 1_500).activeIds.length, 2);
+    db.prepare("UPDATE activity_runs SET state = 'incomplete', updated_at_ms = 1600 WHERE run_id = ?")
+      .run(first.activityRunId);
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 1_600).activeIds.length, 1);
+    assert.equal(assessmentProtectionSnapshot(db, owner.context, 100_000).activeIds.length, 0);
+    assert.equal(db.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get(second.activityRunId)?.state,
+      'active');
   }));
 
 test('a question issued during unrestricted inference withholds the generated response', async () =>

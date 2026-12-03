@@ -24,13 +24,20 @@ export const educationError: ErrorRequestHandler = (error: unknown, _req, res, _
   }
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
   const knownMessage = error instanceof Error ? error.message : '';
-  if (['NOT_FOUND', 'QUESTION_NOT_FOUND', 'ASSESSMENT_SESSION_NOT_FOUND', 'RESOURCE_NOT_FOUND', 'ISSUE_NOT_FOUND'].includes(code)
+  if (['NOT_FOUND', 'QUESTION_NOT_FOUND', 'ASSESSMENT_SESSION_NOT_FOUND', 'RESOURCE_NOT_FOUND',
+    'ISSUE_NOT_FOUND', 'RUN_NOT_FOUND', 'UNKNOWN_ASSET'].includes(code)
     || knownMessage === 'ASSESSMENT_SESSION_NOT_FOUND') {
     res.status(404).json({ error: { code: 'UNKNOWN_ID', message: 'Resource unavailable.' } });
-  } else if (['SESSION_NOT_ACTIVE', 'ISSUE_EXPIRED'].includes(code)) {
+  } else if (['SESSION_NOT_ACTIVE', 'ISSUE_EXPIRED', 'RUN_NOT_ACTIVE'].includes(code)) {
     res.status(409).json({ error: { code: 'SESSION_NOT_ACTIVE', message: 'Learning session is not active.' } });
   } else if (['CONFLICT', 'EXPIRED_KEY'].includes(code)) {
     res.status(409).json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Request key conflicts with an earlier request.' } });
+  } else if (code === 'UNCERTAIN_ACTIVITY') {
+    res.status(422).json({ error: { code: 'CONTENT_UNAVAILABLE', message: 'Activity answer could not be graded. Please clarify and retry.' } });
+  } else if (code === 'ACTIVITY_ALREADY_COMPLETED') {
+    res.status(409).json({ error: { code: 'ACTIVITY_ALREADY_COMPLETED', message: 'Activity is already completed.' } });
+  } else if (['DEFINITION_UNAVAILABLE', 'INCONSISTENT_RUNS'].includes(code)) {
+    res.status(503).json({ error: { code: 'CONTENT_UNAVAILABLE', message: 'Activity definition is unavailable.' } });
   } else if (code === 'ISSUE_OBJECTIVE_CONFLICT') {
     res.status(409).json({ error: { code: 'BUSY',
       message: 'A question for another objective is outstanding. Request without objectiveId to recover it.' } });
@@ -42,7 +49,7 @@ export const educationError: ErrorRequestHandler = (error: unknown, _req, res, _
     res.status(503).json({ error: { code: 'MODEL_UNAVAILABLE', message: 'Local teaching is unavailable.' } });
   } else if (['INVALID_TEACHING_RESPONSE'].includes(code)) {
     res.status(409).json({ error: { code: 'BUSY', message: 'Teaching is unavailable during this assessment.' } });
-  } else if (['INVALID_SESSION', 'INVALID_REQUEST', 'INVALID_QUESTION'].includes(code)) {
+  } else if (['INVALID_SESSION', 'INVALID_REQUEST', 'INVALID_QUESTION', 'INVALID_ACTIVITY', 'INVALID_ASSET'].includes(code)) {
     res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'Invalid learning request.' } });
   } else {
     res.status(503).json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Educational service is unavailable.' } });
