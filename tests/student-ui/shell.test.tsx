@@ -1,0 +1,59 @@
+import React from 'react';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { observeStudentConnection } from '../../src/student/StudentConnectionStatus';
+import { StudentApp } from '../../src/student/StudentApp';
+
+const html = renderToStaticMarkup(<StudentApp />);
+test('the shell uses the student document main and names its navigation', () => {
+  const entry = readFileSync(new URL('../../student.html', import.meta.url), 'utf8');
+  assert.equal((entry + html).match(/<main\b/g)?.length, 1);
+  assert.match(html, /<nav aria-label="Student navigation"/);
+  assert.match(html, /aria-current="page"[^>]*>[\s\S]*?Home/);
+  assert.equal((html.match(/ disabled=""/g) ?? []).length, 5);
+  assert.match(html, /role="status">Connecting to the student backend/);
+});
+test('Home labels synthetic material and the language preview', () => {
+  for (const copy of ['Learn with MYRA', 'Welcome to your learning space', 'Subject previews', 'Science', 'History',
+    'Internal synthetic development', 'Synthetic teacher placeholder', 'Coming later']) assert.ok(html.includes(copy), copy);
+  assert.match(html, /role="img" aria-label="Temporary illustration of MISS. MYRA/);
+  assert.match(html, /lang="mr">शिकूया एकत्र/);
+  assert.doesNotMatch(html, /\d+%|streak|points earned|chapters completed/i);
+});
+
+for (const ending of ['timeout', 'unmount'] as const) {
+  test(`a stalled connection aborts on ${ending} after consuming one bootstrap`, async t => {
+    const events = new EventTarget();
+    let deadline: (() => void) | undefined;
+    const host = Object.assign(events, {
+      __MYRA_STUDENT_BOOTSTRAP__: { capability: 'unit-test-only' },
+      setTimeout(callback: () => void, delay: number) {
+        assert.equal(delay, 5000);
+        deadline = callback;
+        return 1;
+      },
+      clearTimeout() { deadline = undefined; },
+    });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: host });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+    let signal: AbortSignal | null | undefined;
+    const request = t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+      signal = init.signal;
+      assert.equal(init.cache, 'no-store');
+      return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    });
+    const states: string[] = [];
+    const cleanup = observeStudentConnection(state => states.push(state));
+    assert.equal(host.__MYRA_STUDENT_BOOTSTRAP__, undefined);
+    events.dispatchEvent(new Event('myra-student-ready'));
+    assert.equal(request.mock.callCount(), 1);
+    if (ending === 'timeout') deadline!();
+    cleanup();
+    await Promise.resolve();
+    assert.equal(signal?.aborted, true);
+    assert.equal(deadline, undefined);
+    assert.deepEqual(states, ending === 'timeout' ? ['unavailable'] : []);
+  });
+}

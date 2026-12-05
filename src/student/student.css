@@ -1,0 +1,86 @@
+body:has(.student-shell) { margin: 0; background: #faf8f2; }
+.student-shell {
+  --canvas: #FAF8F2;
+  --ink: #172B43;
+  --action: #12665C;
+  --hint: #FFF0C2;
+  --muted: #4e6065;
+  --border: #d5ddd5;
+  --space: 8px;
+  color: var(--ink);
+  background: var(--canvas);
+  font: 1.125rem/1.5 system-ui, "Nirmala UI", sans-serif;
+  min-height: 100vh;
+  overflow-wrap: anywhere;
+}
+.student-shell *, .student-shell *::before { box-sizing: border-box; }
+.student-shell :is(h1,h2,h3,p,figure,ul) { margin: 0; }
+.student-shell h1 { font-size: clamp(2rem, 3.4vw, 3.25rem); letter-spacing: -.045em; line-height: 1.1; }
+.student-shell h2 { font-size: 1.45em; letter-spacing: -.035em; line-height: 1.25; }
+.student-shell h3 { font-size: 1.2em; }
+.student-shell button { cursor: pointer; font: inherit; min-height: 44px; min-width: 44px; }
+.student-shell svg { flex: none; }
+.student-shell :focus-visible { outline: 3px solid #964810; outline-offset: 3px; }
+.student-shell .hero :focus-visible { outline-color: #ffe7a4; }
+.student-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px clamp(16px,4vw,64px); background: #fffefa; border-bottom: 1px solid var(--border); }
+.student-shell .brand, .student-shell .brand-mark { display: flex; align-items: center; gap: 12px; }
+.student-shell .brand-mark { background: var(--action); color: white; padding: 12px; border-radius: 15px; }
+.student-shell .brand strong { display: block; font-size: 1.3em; letter-spacing: -.04em; }
+.student-shell small, .student-shell footer { display: block; font-size: .82em; }
+.student-shell .header-meta { text-align: right; font-size: .84em; color: var(--muted); }
+.student-shell .connection { font-weight: 600; }
+.student-shell .connection::before { content: ''; display: inline-block; width: .6em; height: .6em; border-radius: 50%; margin-right: 8px; background: currentColor; }
+.student-shell .connected { color: var(--action); }
+.student-shell .unavailable { color: #8b351c; }
+.student-layout { max-width: 1580px; margin: auto; display: grid; grid-template-columns: minmax(176px, 212px) minmax(0,1fr); gap: clamp(24px,3vw,48px); padding: 32px clamp(16px,4vw,64px); }
+.student-shell nav h2, .student-shell .eyebrow { font-size: .8em; letter-spacing: .07em; text-transform: uppercase; font-weight: 700; }
+.student-shell nav h2 { padding: 8px 12px 16px; color: var(--muted); }
+.student-shell nav ul { list-style: none; padding: 0; display: grid; gap: 4px; }
+.student-shell nav button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; border-radius: 10px; background: transparent; padding: 10px 12px; color: var(--ink); text-align: start; }
+.student-shell nav button svg { width: 20px; }
+.student-shell nav small { margin-left: auto; font-size: .7em; }
+.student-shell nav [aria-current="page"] { background: #dcece4; color: #104f46; font-weight: 700; }
+.student-shell nav button:disabled { color: #576365; cursor: default; }
+.student-shell nav button:enabled:hover, .student-shell .secondary:hover { background: #cde4da; }
+.student-content { min-width: 0; display: grid; align-content: start; gap: 24px; }
+.student-shell .hero { background: #184f49; color: #fffaf0; display: grid; grid-template-columns: minmax(0,1fr) minmax(145px, 32%); gap: 16px; align-items: center; border-radius: 24px; padding: clamp(24px,3vw,46px); }
+.student-shell .eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.student-shell .eyebrow svg { width: 18px; }
+.student-shell .hero section > p:not(.eyebrow) { margin: 12px 0 16px; color: #e3efea; }
+.student-shell :is(.primary,.secondary) { border: 0; display: inline-flex; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 9px; font-weight: 650; }
+.student-shell .primary { background: var(--hint); color: #244138; }
+.student-shell .primary:hover { background: #ffdfa0; }
+.student-shell .secondary { background: #e2eee6; color: var(--action); }
+.student-shell .teacher { text-align: center; }
+.student-shell .teacher svg { width: 100%; max-width: 220px; display: block; margin: auto; }
+.student-shell .teacher figcaption span { display: block; font-size: .8em; }
+.student-shell .subject-section > p, .student-shell .subjects-page > p { color: var(--muted); margin: 4px 0 16px; }
+.student-shell :is(.subject-grid,.future-grid) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.student-shell .subject-card, .student-shell .future-grid > div { border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; gap: 16px; align-items: flex-start; }
+.student-shell .science { background: #e8f1e8; }
+.student-shell .history { background: #f7ebdb; }
+.student-shell .subject-symbol { color: #2a5d50; padding-top: 5px; }
+.student-shell .history .subject-symbol { color: #865229; }
+.student-shell .subject-symbol svg { width: 32px; height: 32px; }
+.student-shell .subject-card p { color: var(--muted); font-size: .94em; }
+.student-shell .future-grid { margin-top: 12px; }
+.student-shell .future-grid > div { padding: 16px; background: #fffefa; }
+.student-shell .development { display: flex; gap: 12px; padding: 16px; background: var(--hint); border-radius: 12px; font-size: .9em; }
+.student-shell footer { color: var(--muted); }
+.student-shell footer span { margin-inline-start: 8px; }
+.student-shell .subjects-page .eyebrow { margin: 24px 0 8px; }
+@media (max-width: 800px) {
+  .student-layout { grid-template-columns: 1fr; gap: 20px; padding-block: 16px; }
+  .student-shell nav ul { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+  .student-shell nav button { font-size: .86em; }
+  .student-shell nav h2 { padding: 4px 0 8px; }
+}
+@media (max-width: 600px) {
+  .student-header { align-items: flex-start; flex-direction: column; }
+  .student-shell .header-meta { text-align: left; }
+  .student-shell :is(.hero,.subject-grid,.future-grid) { grid-template-columns: 1fr; }
+  .student-shell .teacher svg { max-width: 152px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .student-shell *, .student-shell *::before { animation: none; transition: none; scroll-behavior: auto; }
+}
