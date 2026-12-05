@@ -117,7 +117,7 @@ function referencesBelongToIndex(index: CurriculumIndex, topicId: string,
 /** Internal synchronous orchestration and short inference reservation/finalization. */
 export class LearningService {
   constructor(private readonly db: StudentDatabase, private readonly ledger: LedgerConfig,
-    private readonly clock: () => number) {}
+    private readonly clock: () => number, private readonly turns?: import('../voice/turnRegistry').TurnRegistry) {}
 
   issueAuthorizedQuestion(context: AuthorizedLearnerContext, catalog: QuestionCatalog,
     sessionId: string, questionId: QuestionId, ttlMs: number): QuestionDelivery {
@@ -248,6 +248,8 @@ export class LearningService {
         finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
           nowMs, 200, response, isTeachingLedgerResponse);
       });
+      try { if (!initialPolicyProtected) this.turns?.record(context.learnerId,response,initialProtection); }
+      catch { /* Optional speech availability cannot change a committed teaching result. */ }
       return response;
     } catch (error) {
       // Only the still-current lease may record a bounded terminal failure.

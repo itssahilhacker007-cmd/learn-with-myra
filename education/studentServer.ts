@@ -17,6 +17,10 @@ import { EducationalActivityService } from './activities/service';
 import { syntheticAssetManifests, syntheticActivityDefinitions } from '../fixtures/education/extended-api.synthetic';
 import type { EducationApiServices } from './api/types';
 
+import { TurnRegistry } from './voice/turnRegistry';
+import { VoiceRuntime } from './voice/orchestrator';
+import { WindowsSpeech } from './voice/tts';
+import type { Recognizer,Synthesizer } from './voice/types';
 export interface StudentServerOptions {
   port?: number;
   capability?: string;
@@ -25,6 +29,7 @@ export interface StudentServerOptions {
   syntheticApi?: {
     studentDataDir: string; bindingKey: string; identitySecret: Uint8Array; ledgerSecret: Uint8Array;
     provisionSyntheticLearner?: boolean; clock?: () => number;
+    voice?: { stt?:Recognizer; tts?:Synthesizer };
     teacher?: CurriculumTeachingService;
   };
 }
@@ -50,6 +55,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
   let db: StudentDatabase | undefined;
   let services: EducationApiServices | undefined;
   const activeInference = new Set<AbortController>();
+  const voice={runtime:new VoiceRuntime(), turns:new TurnRegistry(options.syntheticApi?.clock), tts:new WindowsSpeech(), ...options.syntheticApi?.voice};
   if (options.syntheticApi) {
     const config = options.syntheticApi;
     if (config.identitySecret.byteLength < 32 || config.ledgerSecret.byteLength < 32) {
@@ -69,7 +75,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
       identity.resolve();
       const catalog = syntheticApiCatalog();
       const learning = new LearningService(db, { secret: config.ledgerSecret,
-        retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 }, clock);
+        retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 }, clock,voice.turns);
       const assets = new AssetCatalog(catalog.index, syntheticAssetManifests());
       const activities = new EducationalActivityCatalog(catalog.index, catalog.assessment,
         syntheticActivityDefinitions(catalog.index, catalog.assessment));
@@ -99,7 +105,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
     res.json({ status: 'ok', fixture: 'synthetic', studentRuntime: true });
   });
   if (services) app.use('/api/education/v1', educationRouter(services,
-    (controller) => activeInference.add(controller), (controller) => { activeInference.delete(controller); }));
+    (controller) => activeInference.add(controller), (controller) => { activeInference.delete(controller); },voice));
 
   app.get(['/', '/student.html'], (_req, res) => {
     res.sendFile(path.join(staticDir, 'student.html'), (error) => {
@@ -133,13 +139,16 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
         resolve(`http://127.0.0.1:${address.port}`);
       });
     }),
-    close: () => new Promise((resolve, reject) => {
+    close: async () => {
+      voice.turns.clear();
+      const stopping=voice.runtime.close();
+      return new Promise<void>((resolve, reject) => {
       for (const controller of activeInference) controller.abort();
       server.close((error) => {
         try { db?.close(); } catch (closeError) { reject(closeError); return; }
-        error ? reject(error) : resolve();
+        void stopping.then(()=>error ? reject(error) : resolve(),reject);
       });
-    }),
+    }); },
   };
 }
 

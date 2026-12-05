@@ -10,9 +10,11 @@ import { activityRoutes } from './activityRoutes';
 import { progressRoutes } from './progressRoutes';
 import { educationError } from './errors';
 
+import { voiceRoutes,type VoiceServices } from './voiceRoutes';
 export function educationRouter(services: EducationApiServices,
-  track: (controller: AbortController) => void, release: (controller: AbortController) => void): Router {
+  track: (controller: AbortController) => void, release: (controller: AbortController) => void, voice:VoiceServices): Router {
   const router = Router();
+  router.use(voiceRoutes(services,voice));
   router.use(express.json({ limit: '8kb', strict: true }));
   router.use((req, res, next) => {
     if (req.method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
