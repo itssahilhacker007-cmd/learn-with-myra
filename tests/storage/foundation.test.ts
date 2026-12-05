@@ -60,8 +60,8 @@ function rebuildTable(db: StudentDatabase, name: string, change: (sql: string) =
 }
 
 test('fresh schema, migration metadata, SQLite settings and closure', async () => withDatabase((db) => {
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 3);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 4);
   assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
   assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
   assert.equal(db.prepare('PRAGMA synchronous').get()?.synchronous, 2);
@@ -90,7 +90,7 @@ test('v1 learner data survives the v2 attempt-order migration', async () => {
     } finally { v1.close(); }
     const migrated = openStudentDatabase({ studentDataDir: dir });
     try {
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 4);
       assert.equal(migrated.prepare('SELECT count(*) AS n FROM learners').get()?.n, SYNTHETIC_LEARNERS.length);
       assert.equal(migrated.prepare('SELECT count(*) AS n FROM assessment_attempt_order').get()?.n, 0);
     } finally { migrated.close(); }
@@ -141,7 +141,7 @@ test('v2 historical activity data survives v3 without invented definition bindin
   try {
     const migrated = openStudentDatabase({ studentDataDir: dir });
     try {
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 4);
       assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get('run:legacy')?.state,
         'active');
       assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?')
@@ -246,8 +246,8 @@ test('nullable CHECK constraints reject missing terminal timestamps and half-pre
 test('migration checksum, history and future version fail closed; failed migration rolls back', async () => withDatabase((db, dir) => {
   applyMigrations(db);
   assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-    { version: 4, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    { version: 5, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='should_rollback'").get(), undefined);
   db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 1').run('0'.repeat(64));
   db.close();
@@ -310,8 +310,8 @@ test('missing required index and unexpected trigger are safe schema mismatches',
     await withDatabase((db, dir) => {
       change(db);
       assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-        { version: 4, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+        { version: 5, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
       assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'future_test'").get(), undefined);
       db.close();
       assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);
@@ -542,3 +542,46 @@ test('authorized export is minimal; physical deletion cascades and invalidates i
   }
   assert.equal(readAuthorizedLearner(db, two.context).learnerId, two.created.learnerId);
 }));
+
+test('v3 teaching history survives failed and successful v4 migration without inferred replay authority', async () => {
+  const db = new StudentDatabase(new DatabaseSync(':memory:', { enableForeignKeyConstraints: true }), ':memory:');
+  try {
+    const old = STORAGE_MIGRATIONS.slice(0, 3);
+    applyMigrations(db, old);
+    const [owner] = people(db);
+    const index = syntheticCurriculumIndex();
+    const session = createLearningSession(db, owner.context, index, owner.fixture.session, 1000, 5000);
+    const key = { operation: 'teaching_message' as const, resourceId: session.sessionId, clientRequestId: randomUUID() };
+    const request = { studentMessage: 'Explain the synthetic lamp.', purpose: 'explain' as const, scope: 'in_scope' as const };
+    const payload = { message: request.studentMessage, purpose: request.purpose, scope: request.scope, conceptId: null, objectiveId: null };
+    const result = { schemaVersion: 1, sessionId: session.sessionId, turnId: 'turn:' + randomUUID(),
+      topicId: session.topicId, requestedLanguage: 'en', responseLanguage: 'en', languageFallback: false,
+      intent: 'explain', state: 'uncertain', explanation: 'Synthetic lamp model.', explanationReview: 'system_fallback', verifiedRefs: [] };
+    const valid = (v: unknown): v is typeof result => JSON.stringify(v) === JSON.stringify(result);
+    const reservation = reserve(db, owner.context, SYNTHETIC_LEDGER, key, payload, 1200, valid);
+    assert.equal(reservation.kind, 'reserved');
+    finish(db, owner.context, SYNTHETIC_LEDGER, key, reservation.leaseToken, 1201, 200, result, valid);
+    const read = () => db.prepare('SELECT * FROM idempotency_ledger').get()!;
+    const prior = read();
+    assert.throws(() => applyMigrations(db, [...old, { version: 4, sql: STORAGE_MIGRATIONS[3].sql + ' INVALID SQL;' }]), /MIGRATION_FAILED/);
+    assert.deepEqual(read(), prior);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    applyMigrations(db);
+    const history = db.prepare('SELECT checksum FROM schema_migrations WHERE version <= 3 ORDER BY version').all();
+    assert.deepEqual(history.map(row => row.checksum), [
+      '0b57114660c4ea5566902476ac047dce30aa687494c5bb3c319310e14a5c5ff6',
+      '6010a2f44033b06832eb950a067cfc7cd5d1f166e2533a2ac0c8ab7ec36ec713',
+      'ba5570e5cccafeeba0e32404622d33b3ed60330764b6e9c60230d363eea551f3',
+    ]);
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1300);
+    const teacher = { async teach(): Promise<never> { assert.fail('Historical retry reached inference'); } };
+    await assert.rejects(service.handleTeachingMessage(owner.context, index, teacher, session.sessionId,
+      key.clientRequestId, request, { subjectId: owner.fixture.session.subjectId, assessment: { protected: false },
+        learning: { lastAnswer: 'unknown', hintsUsed: 0, difficulty: 1 }, assetCandidates: [], activityCandidates: [] }), /INVALID_TEACHING_RESPONSE/);
+    assert.throws(() => db.execTrusted('UPDATE idempotency_ledger SET teaching_epoch = 0, teaching_unrestricted = 1'), /immutable/);
+    const { teaching_epoch, teaching_unrestricted, ...legacy } = read();
+    assert.equal(teaching_epoch, null);
+    assert.equal(teaching_unrestricted, null);
+    assert.deepEqual(legacy, { ...prior });
+  } finally { db.close(); }
+});

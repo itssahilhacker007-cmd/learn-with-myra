@@ -195,7 +195,11 @@ export class LearningService {
       const protection = assessmentProtectionSnapshot(this.db, context, nowMs);
       const value = reserveInTransaction(this.db, context, this.ledger, key, payload,
         nowMs, isTeachingLedgerResponse);
-      if (value.kind === 'reserved') {
+      if (value.kind === 'replay' && (policyProtected || protection.activeIds.length > 0
+        || (value.status < 400 && value.unrestrictedEpoch !== protection.epoch))) {
+        throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+      }
+      if (value.kind !== 'busy') {
         const session = requireActiveCurriculumSession(this.db, context, sessionId, index, nowMs);
         index.scope({ subjectId: policy.subjectId, chapterId: session.chapterId,
           topicId: session.topicId, conceptId: request.conceptId, objectiveId: request.objectiveId });
@@ -206,10 +210,6 @@ export class LearningService {
     });
     if (reservation.kind === 'busy') throw new LearningServiceError('BUSY');
     if (reservation.kind === 'replay') {
-      // The ledger result is immutable. Current assessment restrictions may withhold its delivery.
-      if (policy.assessment.protected || initialProtection.activeIds.length > 0) {
-        throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
-      }
       if (reservation.status >= 400 || !isTeachingResponse(reservation.response)) {
         throw new LearningServiceError('INFERENCE_FAILED');
       }
@@ -246,7 +246,9 @@ export class LearningService {
           throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
         }
         finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
-          nowMs, 200, response, isTeachingLedgerResponse);
+          nowMs, 200, response, isTeachingLedgerResponse, {
+            epoch: currentProtection.epoch, unrestricted: !initialPolicyProtected && currentProtection.activeIds.length === 0,
+          });
       });
       try { if (!initialPolicyProtected) this.turns?.record(context.learnerId,response,initialProtection); }
       catch { /* Optional speech availability cannot change a committed teaching result. */ }

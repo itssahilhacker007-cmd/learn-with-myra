@@ -132,7 +132,7 @@ test('SYS25 restart preserves graded evidence, invalidates speech and enforces e
   const turn = await f.json(p+'/teaching',hint);
   const migrations = () => f.db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
   const before = migrations();
-  assert.equal(before.length,3);
+  assert.equal(before.length,4);
   f.closeObserver();
   await f.server.close();
   const second = await f.launch();
@@ -202,4 +202,35 @@ test('SYS28,30 isolated loopback runtime admits only authorized student HTTP tra
     req.once('error',e=>{try{assert.equal((e as NodeJS.ErrnoException).code,'ECONNRESET');resolve();}catch(err){reject(err);}});
     req.end();
   });
+});
+
+test('SYS18 exact teaching replay follows the owner across sessions and runtime restart', async t => {
+  const f = await fixture(t);
+  const owner = await f.session();
+  const route = '/sessions/' + owner + '/messages';
+  const request = message();
+  const original = await f.json(route, request);
+  const other = await f.launch('system-fixture-two');
+  const foreignRun = await other.start(await other.session());
+  await other.json('/activities/' + foreignRun.activityRunId + '/complete', incomplete());
+  assert.deepEqual(await f.json(route, request), original);
+  await other.server.close();
+  await f.server.close();
+  const resumed = await f.launch();
+  assert.deepEqual(await resumed.json(route, request), original);
+  const secondSession = '/sessions/' + await resumed.session();
+  const question = await resumed.json(secondSession + '/questions');
+  await resumed.json(route, request, 409);
+  await resumed.json(secondSession + '/answers', { questionId: question.questionId,
+    questionIssueId: question.questionIssueId, answer: choice(), clientRequestId: randomUUID() });
+  await resumed.json(route, request, 409);
+  await resumed.server.close();
+  const restarted = await f.launch();
+  await restarted.json(route, request, 409);
+  const conflict = await restarted.json(route, { ...request, message: 'A different fictional request.' }, 409);
+  assert.equal(conflict.error.code, 'IDEMPOTENCY_CONFLICT');
+  assert.equal(f.calls.length, 1);
+  const fresh = await restarted.json(route, message());
+  assert.notEqual(fresh.turnId, original.turnId);
+  assert.equal(f.calls.length, 2);
 });

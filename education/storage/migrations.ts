@@ -102,6 +102,20 @@ END;
 CREATE TRIGGER protection_activity_delete AFTER DELETE ON activity_runs BEGIN
   UPDATE learner_protection_epochs SET epoch = epoch + 1 WHERE learner_id = OLD.learner_id;
 END;` },
+  { version: 4, sql: `ALTER TABLE idempotency_ledger ADD COLUMN teaching_epoch INTEGER
+    CHECK (teaching_epoch IS NULL OR teaching_epoch BETWEEN 0 AND 9007199254740991);
+ALTER TABLE idempotency_ledger ADD COLUMN teaching_unrestricted INTEGER CHECK (
+    (teaching_epoch IS NULL AND teaching_unrestricted IS NULL) OR
+    (teaching_epoch IS NOT NULL AND teaching_unrestricted IS NOT NULL AND teaching_unrestricted IN (0, 1)
+      AND operation = 'teaching_message' AND state = 'completed' AND response_status IS 200 AND response_json IS NOT NULL));
+CREATE TRIGGER teaching_authorization_freeze BEFORE UPDATE ON idempotency_ledger
+  WHEN OLD.teaching_epoch IS NOT NULL OR (NEW.teaching_epoch IS NOT NULL AND OLD.state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching authorization'); END;
+CREATE TRIGGER teaching_authorization_insert BEFORE INSERT ON idempotency_ledger
+  WHEN NEW.teaching_epoch IS NOT NULL OR EXISTS (SELECT 1 FROM idempotency_ledger
+    WHERE learner_id = NEW.learner_id AND operation = NEW.operation AND resource_id = NEW.resource_id
+      AND client_request_id = NEW.client_request_id AND operation = 'teaching_message' AND state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'invalid teaching authorization insertion'); END;` },
 ];
 
 export class MigrationError extends Error {

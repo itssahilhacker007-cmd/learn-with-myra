@@ -4,6 +4,7 @@ import type { TeachingResponse } from '../../shared/education/contracts.v1';
 import type { BackendTeachingContext } from '../../education/curriculum/types';
 import type { TeachingRequest } from '../../education/teaching/types';
 import { SyntheticIdentityResolver } from '../../education/storage/identity';
+import { deleteAuthorizedLearner } from '../../education/storage/learnerRepo';
 import { LearningService } from '../../education/storage/learningService';
 import { assessmentProtectionSnapshot } from '../../education/storage/assessmentProtection';
 import { getOwnedProgress } from '../../education/storage/progressRepo';
@@ -334,6 +335,7 @@ test('inference failure and cancellation create bounded terminal failures withou
     const controller = new AbortController(); controller.abort();
     await assert.rejects(() => service.handleTeachingMessage(learners[0].context, index, failing,
       learners[0].sessionId, REQUEST_IDS.second, request, policy, controller.signal), /INFERENCE_FAILED/);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger WHERE teaching_epoch IS NOT NULL').get()?.n, 0);
     assert.equal(db.prepare('SELECT response_status FROM idempotency_ledger WHERE client_request_id = ?')
       .get(REQUEST_IDS.second)?.response_status, 504);
     assert.equal(getOwnedProgress(db, learners[0].context, index.digest).revision, 0);
@@ -357,4 +359,36 @@ test('synthetic curriculum cannot promote verified references or store malformed
     assert.doesNotMatch(JSON.stringify(db.prepare('SELECT response_json FROM idempotency_ledger').all()),
       /synthetic-private-marker/);
     assert.equal(getOwnedProgress(db, learners[0].context, index.digest).revision, 0);
+  }));
+
+test('authorization write failure rolls back success; the committed authorization is immutable and owner-deleted', async () =>
+  withSyntheticLearningDatabase(async ({ db, learners, index }) => {
+    const owner = learners[0];
+    const teacher = { async teach({ backend }: { backend: BackendTeachingContext }) { return { response: response(backend) }; } };
+    const service = new LearningService(db, SYNTHETIC_LEDGER, () => 1_500);
+    const teach = (id: string) => service.handleTeachingMessage(owner.context, index, teacher, owner.sessionId, id, request, policy);
+    db.execTrusted(`CREATE TEMP TRIGGER reject_authorization BEFORE UPDATE ON idempotency_ledger
+      WHEN NEW.teaching_epoch IS NOT NULL BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;`);
+    await assert.rejects(teach(REQUEST_IDS.first), /INFERENCE_FAILED/);
+    const failed = db.prepare('SELECT * FROM idempotency_ledger').get()!;
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.teaching_epoch, null);
+    assert.equal(failed.teaching_unrestricted, null);
+    assert.equal(failed.response_status, 503);
+    db.execTrusted('DROP TRIGGER reject_authorization');
+    await teach(REQUEST_IDS.second);
+    const row = db.prepare('SELECT * FROM idempotency_ledger WHERE client_request_id = ?');
+    const committed = row.get(REQUEST_IDS.second)!;
+    assert.equal(committed.teaching_epoch, 0);
+    assert.equal(committed.teaching_unrestricted, 1);
+    assert.throws(() => db.prepare('UPDATE idempotency_ledger SET teaching_epoch = 1 WHERE client_request_id = ?')
+      .run(REQUEST_IDS.second), /immutable/);
+    assert.deepEqual(row.get(REQUEST_IDS.second), committed);
+    const restricted = { ...policy, assessment: { protected: true } };
+    await service.handleTeachingMessage(owner.context, index, teacher, owner.sessionId, REQUEST_IDS.third, request, restricted);
+    assert.equal(row.get(REQUEST_IDS.third)?.teaching_unrestricted, 0);
+    await assert.rejects(teach(REQUEST_IDS.third), /INVALID_TEACHING_RESPONSE/);
+    deleteAuthorizedLearner(db, owner.context);
+    assert.equal(row.get(REQUEST_IDS.second), undefined);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
   }));

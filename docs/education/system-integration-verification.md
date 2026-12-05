@@ -1,6 +1,6 @@
 # MYRA-SAHIL-013 independent synthetic system verification
 
-**Handover recommendation — hold MYRA-SAHIL-014 pending Central’s decision on SYS18.** The integrated run exercised all fourteen HTTP endpoints. Of thirty acceptance requirements, twenty-nine passed within the scope described below. Teaching-message replay failed after a completed protection lifecycle. The other three SYS18 delivery paths withheld the stale output.
+**R1 is ready for focused independent review.** All 30 system requirements passed within the documented synthetic scope on the corrected build. The original run recorded 29 passes and one failure. MYRA-SAHIL-014 remains on hold pending Central authorization.
 
 ## Environment and reproduction
 
@@ -14,7 +14,7 @@ npm run lint
 node --import tsx --test tests/education-system/journeys.test.ts tests/education-system/boundaries.test.ts
 ```
 
-| Final check | Actual outcome |
+| Original 013 check, before R1 | Actual outcome |
 |---|---|
 | Student build | PASS. The generated CommonJS backend served the suite despite the existing build warnings about import.meta. |
 | TypeScript lint | PASS, exit 0. |
@@ -41,7 +41,7 @@ Routes are relative to `/api/education/v1`. An endpoint may have both passing an
 | GET /chapters/:chapterId | SYS01 matches the chapter's subject and topic objectives. |
 | GET /topics/:topicId | SYS01 compares objective IDs and checks the empty verified-reference projection. |
 | POST /sessions | SYS02 checks server identity, active state and exact persisted curriculum binding. |
-| POST /sessions/:sessionId/messages | SYS03–04,15–18,26 cover validated teaching, protection, replay and shutdown. Post-lifecycle replay fails. |
+| POST /sessions/:sessionId/messages | SYS03–04,15–18,26 cover validated teaching, protection, replay and shutdown. Post-lifecycle retries return 409 on the R1 build. |
 | POST /sessions/:sessionId/teaching | SYS04–06,15–17 check unavailable evidence, exact localized hints and protected delivery. |
 | POST /assets/select | SYS11 compares deterministic selection and language fallback. |
 | POST /activities/start | SYS12–14 recover the same run and inspect its persisted binding. |
@@ -73,7 +73,7 @@ Routes are relative to `/api/education/v1`. An endpoint may have both passing an
 | SYS15 | S | B learner-wide question blocks unrestricted model access in a second session for both teaching routes. |
 | SYS16 | S | B learner-wide activity applies the same boundary. Provider count remains one, from the pre-protection turn. |
 | SYS17 | S | B speech uses the authorized turn text, then rejects synthesis under question or activity protection. |
-| SYS18 | **FAIL** | B lifecycle checks block late inference, late synthesis and speech replay. The committed message replay returns HTTP 200 with the original unrestricted response after the epoch changes. |
+| SYS18 | S | B lifecycle checks withhold teaching replay, speech replay, late inference and late synthesis after protection changes. The new restart journey also verifies a stale retry returns 409 after reopening. |
 | SYS19 | P | B default recognition requires authorization and returns 503 SERVICE_UNAVAILABLE for a valid silent WAV in an owned session. No ledger operation results. |
 | SYS20 | S | B recognition obtains simulated, confirmation-required previews. Teaching begins only on explicit submission of corrected text. |
 | SYS21 | S | B recognition verifies no-speech, uncertain and accepted previews leave the same question outstanding. Submission requires the issue ID and records one confirmed attempt. |
@@ -87,15 +87,53 @@ Routes are relative to `/api/education/v1`. An endpoint may have both passing an
 | SYS29 | S | J public projection checks representative question, activity, asset and progress responses for private keys, fingerprints, secret and path exposure. J fallback checks a private synthetic provider-error marker is absent from returned text. |
 | SYS30 | P | Harness cleanup verifies removal of each isolated database root, including during failing tests. Audio and provider inputs are synthetic. The test clients send requests only to the local listener. |
 
-## New defect and correction decision
+## Original 013 failure record (before R1)
 
 **High priority, internal handover blocker — SYS18.** An old unrestricted response can be delivered after the learner enters and leaves a protected activity. The evidence shows disclosure of the earlier explanation. It does not demonstrate exposure of an answer key.
 
 Minimal reproduction is the B test named “SYS18 committed unrestricted teaching replay after an entire activity lifecycle”. Commit an ordinary teaching turn, start an activity, replay the original message, complete the activity as incomplete, then replay the same message and request ID again. The first replay returns 409. The final replay should also withhold the stale explanation. It returns 200 with the original turn ID and explanation.
 
-The [replay branch](../../education/storage/learningService.ts#L208) checks current active IDs and policy. It does not bind delivery of a committed response to its original protection epoch. The [finalization check](../../education/storage/learningService.ts#L245) and [speech authorization](../../education/api/voiceRoutes.ts) compare snapshots, explaining their distinct observed outcomes.
+The [replay branch](https://github.com/itssahilhacker007-cmd/learn-with-myra/blob/d067749e8e63183d464c831b81f277ca5493a571/education/storage/learningService.ts#L208) checks current active IDs and policy. It does not bind delivery of a committed response to its original protection epoch. The [finalization check](https://github.com/itssahilhacker007-cmd/learn-with-myra/blob/d067749e8e63183d464c831b81f277ca5493a571/education/storage/learningService.ts#L245) and [speech authorization](../../education/api/voiceRoutes.ts) compare snapshots, explaining their distinct observed outcomes.
 
 **Requested Central decision:** authorize a narrow correction binding committed teaching replay to the protection epoch captured at successful finalization. Preserve immutable idempotency results and same-epoch retries. Fail closed when a historic result lacks sufficient provenance. A durable association is needed across restarts. Decide its storage and migration scope under separate authorization. Retain the failing test as the acceptance case.
+
+## R1 correction and verification
+
+Central authorized forward migration v4 and retained the original failing assertion. Each committed teaching success now carries its authoritative learner-wide epoch and a flag recording whether both policy and the active-ID set permitted unrestricted delivery. The stored flag is sufficient because a protected response is always ineligible for replay. The existing ledger primary key binds these fields to the learner, operation, session and request. The lease-checked terminal UPDATE commits them with the exact serialized response. No transaction spans inference. Speech registration still follows the successful commit.
+
+The replay transaction reads the owned ledger result and the authoritative snapshot together. An unchanged eligible retry returns the exact committed response without another model call. Missing metadata, an original restriction, a current restriction or a changed epoch withholds delivery. A different payload conflicts before disclosure. A new request is evaluated afresh. Information delivered before a protection transition cannot be retroactively revoked.
+
+Migration v4 checksum is `8d36aa56a98ce9a42d2858adeab0600958a177cded8a791d98f3990990969a81`. The v3 upgrade test checks all three prior checksums against fixed approved values, compares the historical row before and after, and exercises rollback after the v4 DDL. The new columns remain NULL on historical records. Eligible replay requires positive provenance. The immutable result and expiry survive refusal.
+
+| R1 requirement | Status | Evidence |
+|---|---|---|
+| R1-01 Same epoch | PASS | Learning-service exact replay and B restart journey compare the entire response and provider call count. |
+| R1-02 Current protection | PASS | B question and activity cases refuse replay during protection. |
+| R1-03 Intervening protection | PASS | Original SYS18 case and the new second-session question lifecycle return 409 after completion. |
+| R1-04 Restart | PASS | B restart journey reopens before and after the epoch change. An unrelated learner's completed activity leaves replay eligible. |
+| R1-05 Historical teaching | PASS | Foundation v3 upgrade presents a real pre-migration committed result to the teaching service and observes refusal. |
+| R1-06 Ledger preservation | PASS | Foundation compares all original row fields; learning-service tests verify denial leaves the result intact. |
+| R1-07 Atomic commit | PASS | Forced SQLite authorization-write failure yields a terminal failure without either authorization field. |
+| R1-08 Ownership, lease, payload | PASS | Idempotency and learning-service tests cover changed payload, cross-owner access, lease expiry, cancellation and stale-worker rejection. |
+| R1-09 Other replay | PASS | J assessment retry and activity completion compare exact responses. The foundation upgrade also replays a historical activity result. |
+| R1-10 Prior checksums | PASS | Foundation v3 upgrade verifies the approved v1, v2 and v3 SHA-256 values. |
+| R1-11 Migration and deletion | PASS | Foundation exercises fresh creation, v3 rollback and successful upgrade. Learning-service test deletes the learner and checks the ledger and foreign keys. |
+| R1-12 Original regression | PASS | The original SYS18 committed teaching replay assertion runs unchanged against the rebuilt server. |
+| R1-13 System register | PASS | All 17 integrated tests passed. The 30 rows above retain the scope of their evidence. |
+| R1-14 Endpoint compatibility | PASS | The integrated endpoint matrix covers all fourteen routes. Stale teaching replay uses the existing HTTP 409 error contract. |
+
+### Reproduction and actual R1 results
+
+| Command | Reason | Result |
+|---|---|---|
+| `npm run build:student` | Rebuild the server with production storage changes | PASS, two existing CommonJS import.meta warnings |
+| `npm run lint` | Check changed storage and test interfaces | PASS |
+| `node --import tsx --test tests/storage/learning-service.test.ts tests/storage/idempotency.test.ts` | Changed shared finalization and replay lookup | 21 passed |
+| `node --import tsx --test --test-name-pattern='fresh schema\|v1 learner\|v2 historical\|draft-v3\|migration checksum\|missing required index\|v3 teaching history' tests/storage/foundation.test.ts` | Verify v4 and prior migration integrity | 7 passed |
+| `node --import tsx --test tests/education-system/journeys.test.ts tests/education-system/boundaries.test.ts` | Exercise the rebuilt backend, original SYS18, late speech/inference and all routes once | 17 passed |
+| `git diff --check` | Check correction whitespace | PASS |
+
+Total across the three Node runs: 45 passed, 0 failed, 0 skipped and 0 cancelled. The integrated result is 17 tests for 30 requirements. Remaining external capabilities retain their prior status.
 
 ## Deferred capabilities
 
