@@ -45,3 +45,28 @@ Future Whisper evaluation should measure cold start, process peak and whole-syst
 RAM with one worker and an outbound restriction. Do not enable it until reviewed with
 English, silence, number, negation and authorized Marathi/mixed fixtures. No runtime RAM
 threshold is established; the earlier 550 MiB stop was specific to the evaluation.
+## Windows speech helper environment
+
+The backend gives the fixed PowerShell process an explicit environment and uses the
+validated Windows directory as its working directory. Node 24.19.0 bundles libuv
+1.52.1. Its [Windows environment builder](https://github.com/nodejs/node/blob/v24.19.0/deps/uv/src/win/process.c#L645-L764)
+copies missing entries from an [11-name list](https://github.com/nodejs/node/blob/v24.19.0/deps/uv/src/win/process.c#L50-L62).
+
+| Child names | Source and purpose |
+|---|---|
+| SystemRoot, WINDIR | One canonical Windows directory for the executable and OS libraries. Verify its directory identity against the Windows kernel SystemRoot alias. |
+| SYSTEMDRIVE | Drive derived from that validated directory. |
+| PATH | Only System32 beneath that directory. Supplies a system-only search path and suppresses libuv's inherited PATH. |
+| USERPROFILE | Account profile obtained via Node os.userInfo(), independent of the parent variable. Zira selection failed with a substitute system profile. |
+| HOMEDRIVE, HOMEPATH, LOGONSERVER, TEMP, USERDOMAIN, USERNAME | Explicit empty entries prevent libuv from filling them with parent data. The observed synthesis path needs none of their parent values. |
+
+Root lookup ignores case and rejects conflicting names or invalid configuration.
+Missing configuration yields the public speech-unavailable error. The child receives
+no launch credentials, database settings, API keys or parent PowerShell module paths.
+Node's coverage propagation is suppressed and permission-model launches fail closed.
+This minimizes inherited data. Windows still grants the process its ordinary same-user
+filesystem, registry and OS access.
+
+On the development laptop, a controlled child reported exactly the expected names
+and comparisons. The built backend generated a complete English WAV from a committed
+turn. The direct helper regression also verified oversized output rejection and abort.
