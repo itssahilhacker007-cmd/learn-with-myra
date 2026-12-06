@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CatalogExplorer, CatalogResult } from '../../src/student/catalog/CatalogExplorer';
 import { startRead, type ReadState } from '../../src/student/catalog/catalogState';
-import { ReadError } from '../../src/student/api/educationClient';
+import { createEducationClient, ReadError } from '../../src/student/api/educationClient';
 
 const noop = () => {};
 const page = { level: 'catalog' } as const;
@@ -46,4 +46,19 @@ test('superseded reads abort and cannot replace a subsequent result', async () =
   await Promise.resolve();
   assert.deepEqual(states, [{ status: 'loading' }, { status: 'loading' }, { status: 'ready', data: 'current' }]);
   cleanup();
+});
+
+test('an ambiguous catalog reaches the safe error view without either subject control', async t => {
+  const reader = createEducationClient('test-only', new AbortController().signal);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ subjects:
+    ['Ambiguous first', 'Ambiguous second'].map(label => ({ subjectId: 'test:subject:s', label, chapters: [] })) }));
+  const html = await new Promise<string>(resolve => {
+    const stop = startRead(async signal => ({ level: 'catalog' as const, data: await reader.catalog({}, signal) }), state => {
+      if (state.status === 'loading') return;
+      resolve(renderToStaticMarkup(<CatalogResult page={page} state={state} navigate={noop} retry={noop}/>));
+      stop();
+    });
+  });
+  assert.match(html, /role="alert">This curriculum item could not be read/);
+  assert.doesNotMatch(html, /Ambiguous first|Ambiguous second|catalog-list/);
 });

@@ -23,45 +23,67 @@ function record(value: unknown): value is Record<string, unknown> {
 function id<K extends CatalogKind>(value: unknown, kind: K): value is CatalogId<K> {
   if (typeof value !== 'string' || value.length > 160) return false;
   const parts = value.split(':');
-  return parts.length === 3 && parts[1] === kind
+  return parts.length === 3 && parts[2].length <= 120 && parts[1] === kind
     && [parts[0], parts[2]].every(part => part.length > 0 && !/[^A-Za-z0-9_-]/.test(part));
+}
+
+function text(value: unknown, max = Infinity): value is string {
+  return typeof value === 'string' && value.length <= max && value.trim().length > 0
+    && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/u.test(value);
+}
+
+function reviewTime(value: unknown): boolean {
+  return text(value, 40) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)
+    && Number.isFinite(Date.parse(value));
 }
 
 function catalog(v: unknown): v is GetCatalogResponse {
   return record(v) && Array.isArray(v.subjects) && v.subjects.every(s => record(s)
-    && id(s.subjectId, 'subject') && typeof s.label === 'string' && Array.isArray(s.chapters)
-    && s.chapters.every(c => record(c) && id(c.chapterId, 'chapter') && typeof c.label === 'string'));
+    && id(s.subjectId, 'subject') && text(s.label) && Array.isArray(s.chapters)
+    && s.chapters.every(c => record(c) && id(c.chapterId, 'chapter') && text(c.label)));
 }
 
 function chapter(v: unknown): v is GetChapterResponse {
-  return record(v) && id(v.chapterId, 'chapter') && id(v.subjectId, 'subject') && typeof v.title === 'string'
+  return record(v) && id(v.chapterId, 'chapter') && id(v.subjectId, 'subject') && text(v.title)
     && Array.isArray(v.topics) && v.topics.every(t => record(t) && id(t.topicId, 'topic')
-      && typeof t.title === 'string' && Array.isArray(t.objectiveIds) && t.objectiveIds.every(o => id(o, 'objective')));
+      && text(t.title) && Array.isArray(t.objectiveIds) && t.objectiveIds.every(o => id(o, 'objective')));
 }
 
 function reference(v: unknown): v is CurriculumReference {
   return record(v) && id(v.referenceId, 'reference') && id(v.chapterId, 'chapter')
-    && record(v.source) && typeof v.source.title === 'string' && typeof v.source.edition === 'string'
+    && record(v.source) && text(v.source.title, 160) && text(v.source.edition, 80)
     && (v.source.sourceKind === 'textbook' || v.source.sourceKind === 'other')
-    && (v.source.publisher === undefined || typeof v.source.publisher === 'string')
-    && record(v.location) && (typeof v.location.page === 'string' || typeof v.location.section === 'string')
-    && (v.location.page === undefined || typeof v.location.page === 'string')
-    && (v.location.section === undefined || typeof v.location.section === 'string')
-    && (v.verificationStatus === 'synthetic' || (v.verificationStatus === 'verified'
-      && typeof v.reviewedAt === 'string' && v.reviewedByRole === 'curriculum_reviewer'));
+    && (v.source.publisher === undefined || text(v.source.publisher, 160))
+    && record(v.location) && (v.location.page !== undefined || v.location.section !== undefined)
+    && (v.location.page === undefined || text(v.location.page, 40))
+    && (v.location.section === undefined || text(v.location.section, 100))
+    && ((v.verificationStatus === 'synthetic' && v.reviewedAt === undefined && v.reviewedByRole === undefined) || (v.verificationStatus === 'verified'
+      && reviewTime(v.reviewedAt) && v.reviewedByRole === 'curriculum_reviewer'));
 }
 
 function topic(v: unknown): v is GetTopicResponse {
-  return record(v) && id(v.topicId, 'topic') && id(v.chapterId, 'chapter') && typeof v.title === 'string'
+  return record(v) && id(v.topicId, 'topic') && id(v.chapterId, 'chapter') && text(v.title)
     && Array.isArray(v.concepts) && v.concepts.every(c => record(c) && c.topicId === v.topicId
-      && id(c.conceptId, 'concept') && typeof c.label === 'string')
+      && id(c.conceptId, 'concept') && text(c.label))
     && Array.isArray(v.objectives) && v.objectives.every(o => record(o) && o.topicId === v.topicId
-      && id(o.objectiveId, 'objective') && typeof o.description === 'string')
+      && id(o.objectiveId, 'objective') && text(o.description))
     && Array.isArray(v.lessonIds) && v.lessonIds.every(l => id(l, 'lesson'))
     && Array.isArray(v.references) && v.references.every(r => reference(r) && r.chapterId === v.chapterId);
 }
 
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
+  // Chapter and topic routes address immutable IDs without a parent segment.
+  // Validate the whole response before recording any membership for this launch.
+  const parents = new Map<string, string>();
+  function rememberMembership(entries: [string, string][]) {
+    const seen = new Set<string>();
+    for (const [child, parent] of entries) {
+      if (seen.has(child) || (parents.has(child) && parents.get(child) !== parent)) throw new ReadError('invalid');
+      seen.add(child);
+    }
+    for (const [child, parent] of entries) parents.set(child, parent);
+  }
+
   async function read<T>(path: string, validate: (v: unknown) => v is T, caller: AbortSignal): Promise<T> {
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), 5000);
@@ -99,18 +121,30 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
   return {
     async catalog({ language }: GetCatalogRequest, signal: AbortSignal) {
       if (language !== undefined && !['en', 'mr', 'mixed'].includes(language)) throw new ReadError('invalid');
-      return read('catalog' + (language ? '?' + new URLSearchParams({ language }) : ''), catalog, signal);
+      const data = await read('catalog' + (language ? '?' + new URLSearchParams({ language }) : ''), catalog, signal);
+      const subjects = new Set(data.subjects.map(s => s.subjectId));
+      if (subjects.size !== data.subjects.length) throw new ReadError('invalid');
+      const entries: [string, string][] = [];
+      for (const subject of data.subjects) {
+        for (const chapter of subject.chapters) entries.push([chapter.chapterId, subject.subjectId]);
+      }
+      rememberMembership(entries);
+      return data;
     },
     async chapter({ chapterId }: GetChapterRequest, signal: AbortSignal) {
       if (!id(chapterId, 'chapter')) throw new ReadError('invalid');
       const data = await read('chapters/' + chapterId, chapter, signal);
       if (data.chapterId !== chapterId) throw new ReadError('invalid');
+      const entries: [string, string][] = [[chapterId, data.subjectId]];
+      for (const topic of data.topics) entries.push([topic.topicId, chapterId]);
+      rememberMembership(entries);
       return data;
     },
     async topic({ topicId }: GetTopicRequest, signal: AbortSignal) {
       if (!id(topicId, 'topic')) throw new ReadError('invalid');
       const data = await read('topics/' + topicId, topic, signal);
       if (data.topicId !== topicId) throw new ReadError('invalid');
+      rememberMembership([[topicId, data.chapterId]]);
       return data;
     },
   };
