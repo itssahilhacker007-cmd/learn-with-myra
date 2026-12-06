@@ -1,3 +1,5 @@
+import type { ChapterSummary, GetCatalogResponse, GetChapterResponse, SubjectSummary, TopicSummary } from '../../shared/education/contracts.v1';
+
 export const destinations = ['Home', 'Subjects', 'Classroom', 'Practice', 'Activities', 'My Progress', 'Settings'] as const;
 export type Destination = typeof destinations[number];
 export type AvailableDestination = 'Home' | 'Subjects';
@@ -12,7 +14,30 @@ export function selectDestination(current: AvailableDestination, requested: stri
   return isAvailable(requested) ? requested : current;
 }
 
-// Subjects is the only child view in the shell preview.
-export function parentDestination(): AvailableDestination {
-  return initialDestination;
+export type CatalogPage =
+  | { level: 'catalog' }
+  | { level: 'subject'; subject: SubjectSummary }
+  | { level: 'chapter'; subject: SubjectSummary; chapter: ChapterSummary }
+  | { level: 'topic'; subject: SubjectSummary; chapter: ChapterSummary; topic: TopicSummary };
+
+export function chooseSubject(data: GetCatalogResponse, id: string): CatalogPage | undefined {
+  const subject = data.subjects.find(item => item.subjectId === id);
+  if (subject) return { level: 'subject', subject };
+}
+
+export function chooseChapter(subject: SubjectSummary, id: string): CatalogPage | undefined {
+  const chapter = subject.chapters.find(item => item.chapterId === id);
+  if (chapter) return { level: 'chapter', subject, chapter };
+}
+
+export function chooseTopic(page: Extract<CatalogPage, { level: 'chapter' }>, data: GetChapterResponse, id: string): CatalogPage | undefined {
+  if (data.subjectId !== page.subject.subjectId || data.chapterId !== page.chapter.chapterId) return;
+  const topic = data.topics.find(item => item.topicId === id);
+  if (topic) return { ...page, level: 'topic', topic };
+}
+
+export function catalogParent(page: CatalogPage): CatalogPage {
+  if (page.level === 'topic') return { level: 'chapter', subject: page.subject, chapter: page.chapter };
+  if (page.level === 'chapter') return { level: 'subject', subject: page.subject };
+  return { level: 'catalog' };
 }

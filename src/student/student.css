@@ -84,3 +84,18 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 @media (prefers-reduced-motion: reduce) {
   .student-shell *, .student-shell *::before { animation: none; transition: none; scroll-behavior: auto; }
 }
+
+.student-shell .subjects-page { display: grid; align-content: start; gap: 16px; }
+.student-shell .subjects-page > button { justify-self: start; }
+.student-shell .subjects-page .eyebrow { margin: 8px 0 0; }
+.student-shell .catalog-list { display: grid; gap: 12px; list-style: none; padding: 0; }
+.student-shell .catalog-list button {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; padding: 16px 20px; border: 1px solid var(--border); border-radius: 12px;
+  background: #fffefa; color: var(--action); font-weight: 650; text-align: start; overflow-wrap: anywhere;
+}
+.student-shell .catalog-list button:hover { background: #e2eee6; }
+.student-shell .topic-details, .student-shell .catalog-error { display: grid; gap: 12px; }
+.student-shell .topic-details button, .student-shell .catalog-error button { justify-self: start; }
+.student-shell .topic-details button:disabled { color: var(--muted); background: var(--canvas); cursor: default; }
+.student-shell .catalog-error { padding: 16px; background: var(--hint); border-radius: 12px; }
