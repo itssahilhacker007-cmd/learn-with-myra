@@ -14,6 +14,7 @@ export function observeStudentConnection(setState: (state: keyof typeof messages
   const controller = new AbortController();
   let active = true;
   let started = false;
+  let waitExpired = false;
   function finish(result: keyof typeof messages) {
     if (!active) return;
     active = false;
@@ -32,6 +33,7 @@ export function observeStudentConnection(setState: (state: keyof typeof messages
     const capability = window.__MYRA_STUDENT_BOOTSTRAP__?.capability;
     delete window.__MYRA_STUDENT_BOOTSTRAP__;
     if (!capability) { finish('unavailable'); return; }
+    if (waitExpired) setState('connecting');
     try {
       const response = await fetch('/api/education/internal/smoke', {
         headers: { 'x-myra-student-launch': capability }, cache: 'no-store', signal: controller.signal,
@@ -43,7 +45,10 @@ export function observeStudentConnection(setState: (state: keyof typeof messages
     }
   }
   // A delayed launch may still deliver its one-use capability after this notice.
-  let timer = window.setTimeout(() => setState('unavailable'), 5000);
+  let timer = window.setTimeout(() => {
+    waitExpired = true;
+    setState('unavailable');
+  }, 5000);
   window.addEventListener('myra-student-ready', onReady);
   if (window.__MYRA_STUDENT_BOOTSTRAP__) void onReady();
   return () => {

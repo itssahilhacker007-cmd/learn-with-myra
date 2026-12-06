@@ -57,3 +57,53 @@ for (const ending of ['timeout', 'unmount'] as const) {
     assert.deepEqual(states, ending === 'timeout' ? ['unavailable'] : []);
   });
 }
+
+for (const outcome of ['success', 'timeout'] as const) {
+  test(`delayed bootstrap restores connecting until ${outcome}`, async t => {
+    let deadline: (() => void) | undefined;
+    const host = Object.assign(new EventTarget(), {
+      __MYRA_STUDENT_BOOTSTRAP__: undefined as Window['__MYRA_STUDENT_BOOTSTRAP__'],
+      setTimeout(callback: () => void, delay: number) {
+        assert.equal(delay, 5000);
+        deadline = callback;
+        return 1;
+      },
+      clearTimeout() { deadline = undefined; },
+    });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: host });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+    const states: string[] = [];
+    let resolveRequest!: (response: Response) => void;
+    let signal: AbortSignal | null | undefined;
+    const request = t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
+      assert.equal(url, '/api/education/internal/smoke');
+      assert.equal(init.cache, 'no-store');
+      assert.ok(new Headers(init.headers).get('x-myra-student-launch') === 'unit-test-only');
+      signal = init.signal;
+      return new Promise<Response>(resolve => { resolveRequest = resolve; });
+    });
+    const cleanup = observeStudentConnection(state => states.push(state));
+    assert.equal(request.mock.callCount(), 0);
+    assert.ok(deadline);
+    deadline();
+    assert.deepEqual(states, ['unavailable']);
+    host.__MYRA_STUDENT_BOOTSTRAP__ = { capability: 'unit-test-only' };
+    host.dispatchEvent(new Event('myra-student-ready'));
+    host.dispatchEvent(new Event('myra-student-ready'));
+    assert.equal(request.mock.callCount(), 1);
+    assert.equal(Object.hasOwn(host, '__MYRA_STUDENT_BOOTSTRAP__'), false);
+    assert.deepEqual(states, ['unavailable', 'connecting']);
+    if (outcome === 'timeout') {
+      deadline();
+      assert.equal(signal?.aborted, true);
+      assert.equal(states.at(-1), 'unavailable');
+    }
+    resolveRequest(Response.json({ status: 'ok', fixture: 'synthetic' }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(states, ['unavailable', 'connecting', outcome === 'success' ? 'connected' : 'unavailable']);
+    assert.equal(deadline, undefined);
+    cleanup();
+    host.dispatchEvent(new Event('myra-student-ready'));
+    assert.equal(request.mock.callCount(), 1);
+  });
+}
