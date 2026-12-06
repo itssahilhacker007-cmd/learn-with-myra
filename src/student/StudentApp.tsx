@@ -1,0 +1,92 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Atom, BookOpen, BookOpenCheck, ChartNoAxesColumn, ClipboardList,
+  GraduationCap, House, Info, Landmark, LayoutGrid, Puzzle, Settings, } from 'lucide-react';
+import { destinations, initialDestination, isAvailable, parentDestination, selectDestination } from './navigation';
+import type { AvailableDestination, Destination } from './navigation';
+import { StudentConnectionStatus } from './StudentConnectionStatus';
+
+const icons = { Home: House, Subjects: BookOpen, Classroom: GraduationCap, Practice: ClipboardList,
+  Activities: Puzzle, 'My Progress': ChartNoAxesColumn, Settings } satisfies Record<Destination, typeof House>;
+
+function TeacherFigure() {
+  return <figure className="teacher">
+    <svg viewBox="0 0 220 150" role="img" aria-label="Temporary illustration of MISS. MYRA holding an open book">
+      <circle cx="110" cy="78" r="67" fill="#f3cf81"/>
+      <g fill="none" stroke="#d1e3cf" strokeWidth="2">
+        <path d="M22 45q10 0 10-10 0 10 10 10-10 0-10 10 0-10-10-10ZM177 88l9-14 9 14Z"/>
+        <circle cx="182" cy="36" r="5"/><path d="M17 106l13-4m-10 13 10-5"/>
+      </g>
+      <path d="M65 91q-6-64 44-69 48-3 48 72l-14 24H78Z" fill="#233940"/>
+      <path d="M55 144q5-40 43-46h24q37 5 43 46" fill="#c27455"/>
+      <path d="M98 89v14q11 13 24 0V88" fill="#b67451"/>
+      <path d="M80 58q17-3 33-23 8 17 28 22v15q-2 27-30 28-28-2-31-29Z" fill="#e8ad80"/>
+      <g fill="none" stroke="#29393a" strokeWidth="3">
+        <rect x="82" y="61" width="22" height="14" rx="6"/><rect x="116" y="61" width="22" height="14" rx="6"/>
+        <path d="M104 65q6-4 12 0m-13 18q7 6 14 0"/>
+      </g>
+      <path d="M67 109q20-6 43 5 22-11 43-5l-5 30q-17-3-38 5-21-8-38-5Z" fill="#fff4d9" stroke="#275650" strokeWidth="3"/>
+      <path d="M110 115v25" stroke="#b0a582" strokeWidth="2"/>
+    </svg>
+    <figcaption><strong>MISS. MYRA</strong><span>Synthetic teacher placeholder</span></figcaption>
+  </figure>;
+}
+
+function SubjectCards() {
+  return <div className="subject-grid">
+    <article className="subject-card science"><div className="subject-symbol"><Atom aria-hidden="true"/></div>
+      <div><h3>Science</h3><p>Observe, question and explore the natural world.</p></div></article>
+    <article className="subject-card history"><div className="subject-symbol"><Landmark aria-hidden="true"/></div>
+      <div><h3>History</h3><p>Discover how we learn about people and the past.</p></div></article>
+  </div>;
+}
+
+export function StudentApp() {
+  const [page, setPage] = useState<AvailableDestination>(initialDestination);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previous = useRef(page);
+  useEffect(() => {
+    if (previous.current !== page) heading.current?.focus();
+    previous.current = page;
+  }, [page]);
+  const go = (target: Destination) => setPage(current => selectDestination(current, target));
+  return <div className="student-shell" lang="en">
+    <header className="student-header">
+      <div className="brand"><span className="brand-mark"><BookOpenCheck aria-hidden="true"/></span>
+        <div><strong>Learn with MYRA</strong><small>Student learning space</small></div></div>
+      <div className="header-meta"><span>English interface</span><StudentConnectionStatus/></div>
+    </header>
+    <div className="student-layout">
+      <nav aria-label="Student navigation"><h2>Your workspace</h2><ul>{destinations.map(destination => {
+        const Icon = icons[destination];
+        return <li key={destination}><button type="button" disabled={!isAvailable(destination)}
+          aria-current={page === destination ? 'page' : undefined} onClick={() => go(destination)}>
+          <Icon aria-hidden="true"/><span>{destination}</span>
+          {!isAvailable(destination) && <small>Later</small>}
+        </button></li>;
+      })}</ul></nav>
+      <div className="student-content">
+        {page === 'Home' ? <>
+          <div className="hero"><section><p className="eyebrow"><BookOpen aria-hidden="true"/> Student home</p>
+            <h1 ref={heading} tabIndex={-1}>Welcome to your learning space</h1>
+            <p>Meet MISS. MYRA and explore the subjects in your classroom preview.</p>
+            <button type="button" className="primary" onClick={() => go('Subjects')}>Preview subjects <ArrowRight aria-hidden="true"/></button>
+          </section><TeacherFigure/></div>
+          <section className="subject-section"><h2>Subject previews</h2><p>Explore the learning areas planned for your classroom.</p><SubjectCards/></section>
+          <section><h2>Coming later</h2><div className="future-grid">
+            <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive practice is planned.</small></span></div>
+            <div><ChartNoAxesColumn aria-hidden="true"/><span><strong>My Progress</strong><small>Your learning record will appear here.</small></span></div>
+          </div></section>
+        </> : <section className="subjects-page">
+          <button type="button" className="secondary" onClick={() => go(parentDestination())}><ArrowLeft aria-hidden="true"/> Back to Home</button>
+          <p className="eyebrow"><LayoutGrid aria-hidden="true"/> Learning areas</p>
+          <h1 ref={heading} tabIndex={-1}>Subjects preview</h1>
+          <p>Science and History are planned learning areas. The live catalog and lessons will be available in a later phase.</p>
+          <SubjectCards/>
+        </section>}
+        <aside className="development"><Info aria-hidden="true"/><div><strong>Internal synthetic development</strong>
+          <p>This preview uses example material. Student lessons and records are unavailable.</p></div></aside>
+        <footer>Marathi text preview <span lang="mr">शिकूया एकत्र</span></footer>
+      </div>
+    </div>
+  </div>;
+}
