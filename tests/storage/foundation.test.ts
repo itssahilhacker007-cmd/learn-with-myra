@@ -585,3 +585,90 @@ test('v3 teaching history survives failed and successful v4 migration without in
     assert.deepEqual(legacy, { ...prior });
   } finally { db.close(); }
 });
+
+test('R2 incompatible draft-v4 history is rejected without changing its stored checksum or learner', () => {
+  const db = new StudentDatabase(new DatabaseSync(':memory:', { enableForeignKeyConstraints: true }), ':memory:');
+  try {
+    const columns = STORAGE_MIGRATIONS[3].sql.split('CREATE TRIGGER teaching_authorization_freeze')[0];
+    const previous = { version: 4, sql: columns + `CREATE TRIGGER teaching_authorization_freeze BEFORE UPDATE ON idempotency_ledger
+  WHEN OLD.teaching_epoch IS NOT NULL OR (NEW.teaching_epoch IS NOT NULL AND OLD.state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching authorization'); END;
+CREATE TRIGGER teaching_authorization_insert BEFORE INSERT ON idempotency_ledger
+  WHEN NEW.teaching_epoch IS NOT NULL OR EXISTS (SELECT 1 FROM idempotency_ledger
+    WHERE learner_id = NEW.learner_id AND operation = NEW.operation AND resource_id = NEW.resource_id
+      AND client_request_id = NEW.client_request_id AND operation = 'teaching_message' AND state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'invalid teaching authorization insertion'); END;` };
+    applyMigrations(db, [...STORAGE_MIGRATIONS.slice(0, 3), previous]);
+    const [owner] = people(db);
+    const snapshot = () => db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
+    const before = snapshot();
+    assert.equal(before[3].checksum, '8d36aa56a98ce9a42d2858adeab0600958a177cded8a791d98f3990990969a81');
+    assert.throws(() => applyMigrations(db), /SCHEMA_MISMATCH/);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(readAuthorizedLearner(db, owner.context).learnerId, owner.created.learnerId);
+  } finally { db.close(); }
+});
+
+test('R2 terminal teaching records preserve all columns through migration, conflicts and owner deletion', () => {
+  const db = new StudentDatabase(new DatabaseSync(':memory:', { enableForeignKeyConstraints: true }), ':memory:');
+  try {
+    applyMigrations(db, STORAGE_MIGRATIONS.slice(0, 3));
+    const [owner, other] = people(db);
+    const index = syntheticCurriculumIndex();
+    const session = createLearningSession(db, owner.context, index, owner.fixture.session, 1000, 5000);
+    const reserveTeaching = () => {
+      const key = { operation: 'teaching_message' as const, resourceId: session.sessionId, clientRequestId: randomUUID() };
+      const valid = (value: unknown): value is string => typeof value === 'string';
+      const reservation = reserve(db, owner.context, SYNTHETIC_LEDGER, key, {}, 1200, valid);
+      assert.equal(reservation.kind, 'reserved');
+      return { key, token: reservation.leaseToken, valid };
+    };
+    const terminal = (status: number) => {
+      const { key, token, valid } = reserveTeaching();
+      finish(db, owner.context, SYNTHETIC_LEDGER, key, token, 1201, status, 'synthetic result', valid);
+      return key.clientRequestId;
+    };
+    const historical = [terminal(200), terminal(503)];
+    const snapshot = () => db.prepare('SELECT rowid, * FROM idempotency_ledger ORDER BY rowid').all();
+    const legacy = snapshot();
+    applyMigrations(db);
+    for (const [i, row] of snapshot().entries()) {
+      const { teaching_epoch, teaching_unrestricted, ...original } = row;
+      assert.deepEqual(original, { ...legacy[i] });
+      assert.deepEqual([teaching_epoch, teaching_unrestricted], [null, null]);
+    }
+
+    const failed = terminal(503);
+    const pending = reserveTeaching().key.clientRequestId;
+    const before = snapshot();
+    function rejected(sql: string, ...params: (string | number)[]) {
+      assert.throws(() => db.prepare(sql).run(...params), /immutable teaching|invalid teaching authorization/);
+      assert.deepEqual(snapshot(), before);
+    }
+    for (const id of [...historical, failed]) {
+      for (const change of ["state='pending'", "operation='assessment_answer'", "resource_id='changed'",
+        "client_request_id='changed'", "payload_mac=hex(zeroblob(32))", "response_status=202", "response_json='null'",
+        'expires_at_ms=expires_at_ms+1', 'teaching_epoch=0, teaching_unrestricted=1']) {
+        rejected('UPDATE idempotency_ledger SET ' + change + ' WHERE client_request_id=?', id);
+      }
+      rejected('UPDATE idempotency_ledger SET learner_id=? WHERE client_request_id=?', other.created.learnerId, id);
+      rejected('DELETE FROM idempotency_ledger WHERE client_request_id=?', id);
+      const sameRow = 'SELECT * FROM idempotency_ledger WHERE client_request_id=?';
+      rejected('INSERT OR REPLACE INTO idempotency_ledger ' + sameRow, id);
+      rejected('INSERT INTO idempotency_ledger ' + sameRow + " ON CONFLICT DO UPDATE SET state='pending'", id);
+      rejected('UPDATE OR REPLACE idempotency_ledger SET client_request_id=? WHERE client_request_id=?', id, pending);
+      const rowid = Number(before.find(row => row.client_request_id === id)!.rowid);
+      rejected('UPDATE OR REPLACE idempotency_ledger SET rowid=? WHERE client_request_id=?', rowid, pending);
+      const columns = Object.keys(before[0]).join(',');
+      rejected('INSERT OR REPLACE INTO idempotency_ledger (' + columns + ') SELECT ?, ' +
+        Object.keys(before[0]).filter(c => c !== 'rowid').map(c => c === 'client_request_id' ? '?' : c).join(',') +
+        ' FROM idempotency_ledger WHERE client_request_id=?', rowid, randomUUID(), pending);
+    }
+    rejected('INSERT OR REPLACE INTO learners SELECT * FROM learners WHERE learner_id=?', owner.created.learnerId);
+    rejected('UPDATE OR REPLACE learners SET learner_id=? WHERE learner_id=?', owner.created.learnerId, other.created.learnerId);
+    deleteAuthorizedLearner(db, owner.context);
+    assert.deepEqual(snapshot(), []);
+    assert.equal(readAuthorizedLearner(db, other.context).learnerId, other.created.learnerId);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+  } finally { db.close(); }
+});

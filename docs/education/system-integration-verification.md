@@ -1,6 +1,6 @@
 # MYRA-SAHIL-013 independent synthetic system verification
 
-**R1 is ready for focused independent review.** All 30 system requirements passed within the documented synthetic scope on the corrected build. The original run recorded 29 passes and one failure. MYRA-SAHIL-014 remains on hold pending Central authorization.
+**R2 is ready for focused independent review.** All 30 system requirements passed within the documented synthetic scope on the corrected build. The original run recorded 29 passes and one failure. MYRA-SAHIL-014 remains on hold pending Central authorization.
 
 ## Environment and reproduction
 
@@ -142,3 +142,40 @@ Verified textbook rights and publication, qualified English and Marathi educatio
 Offline Whisper and live English, Marathi or mixed recognition, joint voice/Ollama hardware feasibility, Marathi and mixed synthesis, English pronunciation listening review, microphone capture and final audio playback remain deferred.
 
 Production identity, retention and privacy approval, same-user operating system isolation, classroom companion-helper isolation, packaged installer verification and real-student deployment remain outstanding. Historical unbound activity recovery, incompatible draft-v3 recovery and delayed activity-start ambiguity retain their accepted limitations.
+
+## R2 independent finding and focused verification
+
+The independent R1 review found that the v4 update trigger allowed a historical terminal teaching row with NULL authorization to return to pending. A later finalization could then assign current authorization to the old request. Central authorized amending the unreleased v4 migration. The original SYS18 fix and failing-before/passing-after evidence above are retained.
+
+The corrected trigger freezes the complete terminal teaching row, including its original identity, result, expiry, payload MAC and authorization. The additional guards cover conflicting writes to the destination row or its learner and direct removal before recreation. An authorized learner deletion still cascades. Tests use isolated databases and compare complete ledger snapshots after each refused mutation.
+
+Approved v1–v3 migration SQL and checksums are unchanged. Corrected draft-v4 SHA-256 is `85a485485794471e252ba8c738cd2b53eb90e3038e039e048a4d0ef343d4a828`. The prior draft checksum `8d36aa56a98ce9a42d2858adeab0600958a177cded8a791d98f3990990969a81` produces SCHEMA_MISMATCH. The regression compares the entire migration history before and after rejection and reads the existing learner. Recovery of such databases requires separate authorization.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| R2-01 | PASS | Foundation mutation test migrates an actual completed v3 teaching row, rejects its reset to pending and compares the whole row. |
+| R2-02 | PASS | The same test covers migrated and newly failed teaching rows. |
+| R2-03 | PASS | Attempts to assign authorization to historical terminal records are rejected. Unbound historical teaching replay remains withheld. |
+| R2-04 | PASS | Tests compare original identities, response content, timestamps, expiry, MAC and authorization after rejected changes. The learning-service test covers a newly authorized success. |
+| R2-05 | PASS | SQLite rejects direct updates and deletes, conflicting UPSERT, INSERT OR REPLACE, UPDATE OR REPLACE, rowid collisions and replacement of the owning learner. |
+| R2-06 | PASS | Pending lease recovery, stale-worker rejection, completed and failed finalization, cancellation and atomic authorization-write rollback passed. |
+| R2-07 | PASS | Authorized learner deletion removed terminal history, retained the other learner and passed the foreign-key check. |
+| R2-08 | PASS | Exact assessment and activity retries replayed their committed results without additional scoring or revision. |
+| R2-09 | PASS | The v3 upgrade regression compares all three approved migration checksums to fixed values. |
+| R2-10 | PASS | Fresh and upgraded schemas passed. The incompatible draft was rejected without rewriting its history. |
+| R2-11 | PASS | The original SYS18 assertion passed against the rebuilt student backend. The restart journey verified same-epoch and stale replay. |
+| R2-12 | PASS | R1-05 and R1-06 pass with the added database-level evidence. SYS18 was rerun; all other accepted SYS results retain their prior evidence. |
+
+### Commands and counts
+
+```powershell
+npm run build:student
+npm run lint
+node --import tsx --test --test-name-pattern='R2 |v3 teaching history|fresh schema|v2 historical|authorized export' tests/storage/foundation.test.ts
+node --import tsx --test --test-name-pattern='malformed stored|pending duplicates|authorization write failure|failure and cancellation|mocked inference' tests/storage/idempotency.test.ts tests/storage/learning-service.test.ts
+node --import tsx --test --test-name-pattern='backend-authorized assessment persists|complete scores deterministically' tests/storage/transactional-learning.test.ts tests/education-api/extended.test.ts
+node --import tsx --test --test-name-pattern='SYS18 committed unrestricted|SYS18 exact teaching replay' tests/education-system/boundaries.test.ts
+git diff --check
+```
+
+The foundation group passed 6/6, teaching and idempotency 5/5, assessment and activity compatibility 2/2, and built-backend SYS18 2/2. Total 15 passed, zero failed, skipped or cancelled. TypeScript lint and student build passed; the build emitted the two previously documented CommonJS warnings. Whitespace validation passed. These checks target the amended SQLite triggers, their legitimate callers and the affected replay boundary. All 30 SYS requirements retain their synthetic-scope acceptance. Administrative schema tampering, previously delivered text and the deferred capabilities listed above remain outside these guarantees.

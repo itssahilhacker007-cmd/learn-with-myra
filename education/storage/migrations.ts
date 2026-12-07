@@ -109,13 +109,34 @@ ALTER TABLE idempotency_ledger ADD COLUMN teaching_unrestricted INTEGER CHECK (
     (teaching_epoch IS NOT NULL AND teaching_unrestricted IS NOT NULL AND teaching_unrestricted IN (0, 1)
       AND operation = 'teaching_message' AND state = 'completed' AND response_status IS 200 AND response_json IS NOT NULL));
 CREATE TRIGGER teaching_authorization_freeze BEFORE UPDATE ON idempotency_ledger
-  WHEN OLD.teaching_epoch IS NOT NULL OR (NEW.teaching_epoch IS NOT NULL AND OLD.state <> 'pending')
+  WHEN (OLD.operation = 'teaching_message' AND OLD.state <> 'pending')
+    OR (NEW.teaching_epoch IS NOT NULL AND OLD.state <> 'pending')
   BEGIN SELECT RAISE(ABORT, 'immutable teaching authorization'); END;
 CREATE TRIGGER teaching_authorization_insert BEFORE INSERT ON idempotency_ledger
   WHEN NEW.teaching_epoch IS NOT NULL OR EXISTS (SELECT 1 FROM idempotency_ledger
-    WHERE learner_id = NEW.learner_id AND operation = NEW.operation AND resource_id = NEW.resource_id
-      AND client_request_id = NEW.client_request_id AND operation = 'teaching_message' AND state <> 'pending')
-  BEGIN SELECT RAISE(ABORT, 'invalid teaching authorization insertion'); END;` },
+    WHERE operation = 'teaching_message' AND state <> 'pending' AND (rowid = NEW.rowid OR
+      (learner_id = NEW.learner_id AND operation = NEW.operation AND resource_id = NEW.resource_id
+        AND client_request_id = NEW.client_request_id)))
+  BEGIN SELECT RAISE(ABORT, 'invalid teaching authorization insertion'); END;
+CREATE TRIGGER terminal_teaching_update_target BEFORE UPDATE ON idempotency_ledger
+  WHEN EXISTS (SELECT 1 FROM idempotency_ledger WHERE operation = 'teaching_message' AND state <> 'pending'
+    AND rowid <> OLD.rowid AND (rowid = NEW.rowid OR (learner_id = NEW.learner_id AND operation = NEW.operation
+      AND resource_id = NEW.resource_id AND client_request_id = NEW.client_request_id)))
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching history'); END;
+CREATE TRIGGER terminal_teaching_delete BEFORE DELETE ON idempotency_ledger
+  WHEN OLD.operation = 'teaching_message' AND OLD.state <> 'pending'
+    AND EXISTS (SELECT 1 FROM learners WHERE learner_id = OLD.learner_id)
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching history'); END;
+CREATE TRIGGER terminal_teaching_owner_insert BEFORE INSERT ON learners
+  WHEN EXISTS (SELECT 1 FROM learners l JOIN idempotency_ledger i ON i.learner_id = l.learner_id
+    WHERE (l.learner_id = NEW.learner_id OR l.rowid = NEW.rowid)
+      AND i.operation = 'teaching_message' AND i.state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching owner'); END;
+CREATE TRIGGER terminal_teaching_owner_update_target BEFORE UPDATE ON learners
+  WHEN EXISTS (SELECT 1 FROM learners l JOIN idempotency_ledger i ON i.learner_id = l.learner_id
+    WHERE l.rowid <> OLD.rowid AND (l.learner_id = NEW.learner_id OR l.rowid = NEW.rowid)
+      AND i.operation = 'teaching_message' AND i.state <> 'pending')
+  BEGIN SELECT RAISE(ABORT, 'immutable teaching owner'); END;` },
 ];
 
 export class MigrationError extends Error {
