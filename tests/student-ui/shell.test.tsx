@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { observeStudentConnection } from '../../src/student/StudentConnectionStatus';
+import { observeStudentConnection } from '../../src/student/api/studentConnection';
 import { StudentApp } from '../../src/student/StudentApp';
 
 const html = renderToStaticMarkup(<StudentApp />);

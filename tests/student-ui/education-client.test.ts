@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createEducationClient, ReadError } from '../../src/student/api/educationClient';
+import { observeStudentConnection } from '../../src/student/api/studentConnection';
+
+const lifetime = new AbortController().signal;
+const client = createEducationClient('test-only', lifetime);
+const chapter = { chapterId: 'demo:chapter:one_1', subjectId: 'demo:subject:one', title: 'Chapter', topics: [] } as const;
+const topic = { topicId: 'demo:topic:one-2', chapterId: chapter.chapterId, title: 'Topic', concepts: [], objectives: [], references: [], lessonIds: [] } as const;
+
+test('reads only canonical catalog, chapter and topic routes', async t => {
+  const calls: string[] = [];
+  const bodies = [{ subjects: [] }, chapter, topic];
+  t.mock.method(globalThis, 'fetch', (path: string, init: RequestInit) => {
+    calls.push(path);
+    assert.equal(init.method, 'GET'); assert.equal(init.mode, 'same-origin'); assert.equal(init.redirect, 'error');
+    assert.equal(init.cache, 'no-store'); assert.ok(new Headers(init.headers).get('x-myra-student-launch') === 'test-only');
+    return Promise.resolve(Response.json(bodies.shift()));
+  });
+  assert.deepEqual(await client.catalog({ language: 'mr' }, lifetime), { subjects: [] });
+  assert.deepEqual(await client.chapter(chapter, lifetime), chapter);
+  assert.deepEqual(await client.topic(topic, lifetime), topic);
+  for (const id of ['demo:chapter:../bad', 'demo:chapter:x%2fy', 'https://example.invalid', 'demo:chapter:x?y']) {
+    await assert.rejects(client.chapter({ chapterId: id as typeof chapter.chapterId }, lifetime), { kind: 'invalid' });
+  }
+  assert.deepEqual(calls, ['/api/education/v1/catalog?language=mr', '/api/education/v1/chapters/demo:chapter:one_1',
+    '/api/education/v1/topics/demo:topic:one-2']);
+});
+
+test('safe errors distinguish denial, missing items, disabled API, server and invalid data', async t => {
+  const responses = [
+    Response.json({}, { status: 400 }), Response.json({}, { status: 504 }), Response.json({}, { status: 403 }), Response.json({ error: { code: 'UNKNOWN_ID' } }, { status: 404 }),
+    Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }), Response.json({}, { status: 503 }),
+    new Response('private diagnostic', { status: 500 }), new Response('<html>'),
+    Response.json({ subjects: [{ label: 'Incomplete' }] }),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (!responses.length) throw new Error('private diagnostic');
+    return responses.shift();
+  });
+  for (const kind of ['invalid', 'timeout', 'access', 'missing', 'unavailable', 'unavailable', 'server', 'invalid', 'invalid', 'network']) {
+    await assert.rejects(client.catalog({}, lifetime), e =>
+      e instanceof ReadError && e.kind === kind && !e.message.includes('private diagnostic'));
+  }
+});
+
+test('a mismatched resource ID or malformed nested topic is rejected', async t => {
+  const bodies = [{ ...chapter, chapterId: 'demo:chapter:other' }, { ...topic, objectives: [{}] }];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(bodies.shift()));
+  await assert.rejects(client.chapter(chapter, lifetime), { kind: 'invalid' });
+  await assert.rejects(client.topic(topic, lifetime), { kind: 'invalid' });
+});
+
+test('deadline and caller cancellation abort an in-flight read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', (_: string, init: RequestInit) =>
+    new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error()))));
+  const timeout = assert.rejects(client.catalog({}, lifetime), { kind: 'timeout' });
+  t.mock.timers.tick(5000); await timeout;
+  const caller = new AbortController();
+  const cancelled = assert.rejects(client.catalog({}, caller.signal), { kind: 'cancelled' });
+  caller.abort(); await cancelled;
+});
+
+test('one bootstrap grants catalog access only after synthetic smoke succeeds', async t => {
+  const host = Object.assign(new EventTarget(), { setTimeout, clearTimeout, __MYRA_STUDENT_BOOTSTRAP__: { capability: 'test-only' } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: host });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const paths: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    assert.ok(new Headers(init.headers).get('x-myra-student-launch') === 'test-only');
+    paths.push(path);
+    return Response.json(path.endsWith('/smoke') ? { status: 'ok', fixture: 'synthetic' } : { subjects: [] });
+  });
+  let ready!: (c: typeof client) => void;
+  const connected = new Promise<typeof client>(resolve => { ready = resolve; });
+  const dispose = observeStudentConnection((state, granted) => { if (state === 'connected' && granted) ready(granted); });
+  const granted = await connected;
+  assert.equal(Object.hasOwn(host, '__MYRA_STUDENT_BOOTSTRAP__'), false);
+  host.dispatchEvent(new Event('myra-student-ready'));
+  await granted.catalog({}, lifetime);
+  dispose();
+  await assert.rejects(granted.catalog({}, lifetime), { kind: 'cancelled' });
+  assert.deepEqual(paths, ['/api/education/internal/smoke', '/api/education/v1/catalog']);
+});
+
+const summary = { chapterId: chapter.chapterId, label: chapter.title };
+const subject = { subjectId: chapter.subjectId, label: 'Subject', chapters: [summary] };
+const topicSummary = { topicId: topic.topicId, title: topic.title, objectiveIds: [] };
+const verified = {
+  referenceId: 'demo:reference:r', chapterId: chapter.chapterId,
+  source: { title: 'Source', edition: 'First', sourceKind: 'other' },
+  location: { section: 'Introduction' }, verificationStatus: 'verified',
+  reviewedByRole: 'curriculum_reviewer', reviewedAt: '2026-01-01T00:00:00Z',
+};
+const invalid = { kind: 'invalid', message: 'This curriculum item could not be read.' };
+
+test('selectable IDs are unique within lists and across catalog parents', async t => {
+  let body: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  for (const subjects of [
+    [subject, { ...subject, label: 'Another subject', chapters: [] }],
+    [{ ...subject, chapters: [summary, { ...summary, label: 'Another chapter' }] }],
+    [subject, { ...subject, subjectId: 'demo:subject:other' }],
+  ]) {
+    body = { subjects };
+    await assert.rejects(client.catalog({}, lifetime), invalid);
+  }
+  body = { ...chapter, topics: [topicSummary, { ...topicSummary, title: 'Another topic' }] };
+  await assert.rejects(client.chapter(chapter, lifetime), invalid);
+});
+
+test('globally addressed chapter and topic retain their observed parents across reads', async t => {
+  const reader = createEducationClient('test-only', lifetime);
+  let body: unknown = { subjects: [subject] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  await reader.catalog({}, lifetime);
+  body = { ...chapter, subjectId: 'demo:subject:other' };
+  await assert.rejects(reader.chapter(chapter, lifetime), invalid);
+  body = { ...chapter, topics: [topicSummary] };
+  await reader.chapter(chapter, lifetime);
+  const otherChapter = { ...chapter, chapterId: 'demo:chapter:other' as const, topics: [topicSummary] };
+  body = otherChapter;
+  await assert.rejects(reader.chapter(otherChapter, lifetime), invalid);
+  body = { ...topic, chapterId: otherChapter.chapterId };
+  await assert.rejects(reader.topic(topic, lifetime), invalid);
+  body = topic;
+  assert.deepEqual(await reader.topic(topic, lifetime), topic);
+});
+
+test('labels, titles, objective descriptions and concept labels must contain text', async t => {
+  let body: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  for (const label of ['', '  \t']) {
+    for (const row of [{ ...subject, label }, { ...subject, chapters: [{ ...summary, label }] }]) {
+      body = { subjects: [row] }; await assert.rejects(client.catalog({}, lifetime), invalid);
+    }
+    for (const row of [{ ...chapter, title: label }, { ...chapter, topics: [{ ...topicSummary, title: label }] }]) {
+      body = row; await assert.rejects(client.chapter(chapter, lifetime), invalid);
+    }
+    for (const row of [{ ...topic, title: label },
+      { ...topic, concepts: [{ topicId: topic.topicId, conceptId: 'demo:concept:c', label }] },
+      { ...topic, objectives: [{ topicId: topic.topicId, objectiveId: 'demo:objective:o', description: label }] }]) {
+      body = row; await assert.rejects(client.topic(topic, lifetime), invalid);
+    }
+  }
+});
+
+test('reviewed and synthetic references respect the public variants', async t => {
+  let body: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const synthetic = { ...verified, verificationStatus: 'synthetic', reviewedAt: undefined, reviewedByRole: undefined };
+  for (const changes of [
+    { source: { ...verified.source, title: '' } }, { source: { ...verified.source, edition: ' ' } },
+    { location: {} }, { location: { page: ' ' } }, { location: { page: '2', section: ' ' } },
+    { reviewedAt: undefined }, { reviewedAt: '  ' }, { reviewedAt: '2026-01-01' },
+    { reviewedAt: '2026-99-01T00:00:00Z' }, { reviewedByRole: undefined },
+    { chapterId: 'demo:chapter:wrong' }, { verificationStatus: 'synthetic' },
+  ]) {
+    body = { ...topic, references: [{ ...verified, ...changes }] };
+    await assert.rejects(client.topic(topic, lifetime), invalid);
+  }
+  for (const ref of [synthetic, verified, { ...verified, location: { page: '2–4' } }]) {
+    body = { ...topic, references: [ref] };
+    assert.deepEqual(await client.topic(topic, lifetime), JSON.parse(JSON.stringify(body)));
+  }
+  body = { subjects: [{ ...subject, chapters: [] }] };
+  assert.deepEqual(await client.catalog({}, lifetime), body);
+});
+
+test('canonical ID boundaries apply to response data and before outgoing fetch', async t => {
+  let body: unknown;
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const suffix = 'x'.repeat(120);
+  const max = 'n'.repeat(31) + ':chapter:' + suffix;
+  assert.equal(max.length, 160);
+  for (const chapterId of ['n:chapter:' + suffix, max] as const) {
+    body = { ...chapter, chapterId };
+    assert.deepEqual(await client.chapter({ chapterId: chapterId as typeof chapter.chapterId }, lifetime), body);
+  }
+  for (const chapterId of ['n:chapter:' + suffix + 'x', 'n' + max, 'demo:topic:wrong', 'demo:chapter:../bad']) {
+    const before = request.mock.callCount();
+    await assert.rejects(client.chapter({ chapterId: chapterId as typeof chapter.chapterId }, lifetime), invalid);
+    assert.equal(request.mock.callCount(), before);
+    body = { subjects: [{ ...subject, chapters: [{ ...summary, chapterId }] }] };
+    await assert.rejects(client.catalog({}, lifetime), invalid);
+  }
+});
+
+const handoffs = [
+  ['catalog', 'caller'], ['catalog', 'disposal'], ['catalog', 'timeout'],
+  ['chapter', 'caller'], ['topic', 'caller'],
+] as const;
+
+for (const [resource, ending] of handoffs) {
+  test(`${resource} membership stays unclaimed when ${ending} interrupts the body-to-commit handoff`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const launch = new AbortController();
+    const caller = new AbortController();
+    const reader = createEducationClient('test-only', launch.signal);
+    function bodyForParent(alternate: boolean) {
+      const subjectId = alternate ? 'demo:subject:second' : subject.subjectId;
+      if (resource === 'catalog') return { subjects: [{ ...subject, subjectId }] };
+      if (resource === 'chapter') return { ...chapter, subjectId, topics: [topicSummary] };
+      return { ...topic, chapterId: alternate ? 'demo:chapter:second' : topic.chapterId };
+    }
+    const first = bodyForParent(false);
+    const second = bodyForParent(true);
+    function read(signal: AbortSignal) {
+      if (resource === 'catalog') return reader.catalog({}, signal);
+      if (resource === 'chapter') return reader.chapter(chapter, signal);
+      return reader.topic(topic, signal);
+    }
+    let resolveBody!: (body: unknown) => void;
+    const pendingBody = new Promise(resolve => { resolveBody = resolve; });
+    let reading!: () => void;
+    const readingBody = new Promise<void>(resolve => { reading = resolve; });
+    const response = { ok: true, status: 200, json() { reading(); return pendingBody; } };
+    const request = t.mock.method(globalThis, 'fetch', async () => response);
+    const pending = read(caller.signal);
+    await readingBody;
+    resolveBody(first);
+    // Let JSON error handling and the validated-body continuation run before cancellation.
+    queueMicrotask(() => queueMicrotask(() => {
+      if (ending === 'caller') caller.abort();
+      if (ending === 'disposal') launch.abort();
+      if (ending === 'timeout') t.mock.timers.tick(5000);
+    }));
+    await assert.rejects(pending, { kind: ending === 'timeout' ? 'timeout' : 'cancelled' });
+    if (ending === 'disposal') {
+      await assert.rejects(read(lifetime), { kind: 'cancelled' });
+      assert.equal(request.mock.callCount(), 1);
+      return;
+    }
+    request.mock.mockImplementation(async () => Response.json(second));
+    assert.deepEqual(await read(lifetime), second);
+    assert.deepEqual(await read(lifetime), second);
+    request.mock.mockImplementation(async () => Response.json(first));
+    await assert.rejects(read(lifetime), invalid);
+  });
+}
+
+test('a conflicting last entry does not commit the valid prefix of a batch', async t => {
+  const reader = createEducationClient('test-only', lifetime);
+  let body = { subjects: [subject] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  await reader.catalog({}, lifetime);
+  const fresh = { ...summary, chapterId: 'demo:chapter:fresh' as typeof summary.chapterId };
+  const other = { ...subject, subjectId: 'demo:subject:other' as typeof subject.subjectId };
+  body = { subjects: [{ ...other, chapters: [fresh, summary] }] };
+  await assert.rejects(reader.catalog({}, lifetime), invalid);
+  body = { subjects: [{ ...subject, chapters: [fresh, summary] }] };
+  assert.deepEqual(await reader.catalog({}, lifetime), body);
+});
