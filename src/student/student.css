@@ -99,3 +99,12 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .student-shell .topic-details button, .student-shell .catalog-error button { justify-self: start; }
 .student-shell .topic-details button:disabled { color: var(--muted); background: var(--canvas); cursor: default; }
 .student-shell .catalog-error { padding: 16px; background: var(--hint); border-radius: 12px; }
+
+.student-shell .classroom { display: grid; gap: 16px; }
+.student-shell .classroom > button { justify-self: start; }
+.student-shell .classroom-panels { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 20px; }
+.student-shell .classroom-panels > * { background: #fffefa; padding: 18px; border: 1px solid var(--border); border-radius: 16px; }
+.student-shell .classroom-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+@media (max-width: 600px) {
+  .student-shell .classroom-panels { grid-template-columns: 1fr; }
+}

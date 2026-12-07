@@ -6,6 +6,14 @@ import type { ConnectionState } from '../api/studentConnection';
 import { catalogParent, chooseChapter, chooseSubject, chooseTopic, type CatalogPage } from '../navigation';
 import { startRead, type ReadState } from './catalogState';
 
+import { matchesSelection, type ClassroomContext, type SessionState } from '../classroom/sessionState';
+
+interface ClassroomActions {
+  state: SessionState;
+  start: (context: ClassroomContext) => void;
+  open: () => void;
+}
+
 type Navigate = (page: CatalogPage) => void;
 type RemotePage = Exclude<CatalogPage, { level: 'subject' }>;
 type Result = { level: 'catalog'; data: GetCatalogResponse } | { level: 'chapter'; data: GetChapterResponse }
@@ -32,7 +40,20 @@ function Options({ items, empty, choose }: {
   </li>)}</ul>;
 }
 
-function TopicDetails({ data }: { data: GetTopicResponse }) {
+export function SessionAction({ context, actions }: { context: ClassroomContext; actions?: ClassroomActions }) {
+  const state = actions?.state;
+  if (state?.status === 'pending') return <p role="status">Creating your classroom session…</p>;
+  if (state?.status === 'unconfirmed') return <p role="alert">Session creation could not be confirmed.
+    A session may already exist. Another request cannot be sent in this launch.</p>;
+  if (state?.status === 'established') return <><p role="status">Classroom session established.</p>
+    <button className="primary" type="button" onClick={actions?.open}>Open classroom · {state.context.detail.title}</button></>;
+  return <>{(state?.status === 'local' || state?.status === 'rejected') && <p role="alert">
+    {state.status === 'local' ? 'The request could not be sent.' : 'The backend declined the session request.'}</p>}
+    <button className="primary" type="button" disabled={!actions || state?.status === 'unavailable' || !matchesSelection(context)}
+      onClick={() => actions?.start(context)}>Start learning</button></>;
+}
+
+function TopicDetails({ data, action }: { data: GetTopicResponse; action: React.ReactNode }) {
   const references = data.references.filter(item => item.verificationStatus === 'verified');
   return <div className="topic-details">
     <h2>Learning objectives</h2>
@@ -42,12 +63,12 @@ function TopicDetails({ data }: { data: GetTopicResponse }) {
     <h2>Lessons</h2><p>{data.lessonIds.length ? `Listed lessons: ${data.lessonIds.length}` : 'No lessons are listed for this topic.'}</p>
     {!!references.length && <><h2>Reviewed references</h2><ul>{references.map(r =>
       <li key={r.referenceId}>{r.source.title} ({r.source.edition}) · {r.location.section ?? r.location.page}</li>)}</ul></>}
-    <button className="secondary" type="button" disabled>Start learning · Coming later</button>
+    {action}
   </div>;
 }
 
-export function CatalogResult({ page, state, navigate, retry }: {
-  page: RemotePage; state: ReadState<Result>; navigate: Navigate; retry: () => void;
+export function CatalogResult({ page, state, navigate, retry, actions }: {
+  page: RemotePage; state: ReadState<Result>; navigate: Navigate; retry: () => void; actions?: ClassroomActions;
 }) {
   if (state.status === 'loading') return <p role="status">Loading {page.level}…</p>;
   if (state.status === 'error') return <div className="catalog-error"><p role="alert">{state.error.message}</p>
@@ -58,21 +79,22 @@ export function CatalogResult({ page, state, navigate, retry }: {
   if (result.level === 'chapter' && page.level === 'chapter') return <><h2>Topics in {result.data.title}</h2>
     <Options items={result.data.topics.map(t => ({ id: t.topicId, label: t.title }))} empty="No topics are listed for this chapter."
       choose={id => { const next = chooseTopic(page, result.data, id); if (next) navigate(next); }}/></>;
-  if (result.level === 'topic') return <TopicDetails data={result.data}/>;
+  if (result.level === 'topic' && page.level === 'topic') return <TopicDetails data={result.data}
+    action={<SessionAction context={{ page, detail: result.data }} actions={actions}/>}/>;
   return null;
 }
 
-function LiveRead({ page, client, navigate }: { page: RemotePage; client: EducationClient; navigate: Navigate }) {
+function LiveRead({ page, client, navigate, actions }: { page: RemotePage; client: EducationClient; navigate: Navigate; actions?: ClassroomActions }) {
   const [state, setState] = useState<ReadState<Result>>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => startRead(signal => loadPage(client, page, signal), setState), [client, page, attempt]);
-  return <CatalogResult page={page} state={state} navigate={navigate} retry={() => {
+  return <CatalogResult actions={actions} page={page} state={state} navigate={navigate} retry={() => {
     setState({ status: 'loading' }); setAttempt(current => current + 1);
   }}/>;
 }
 
-export function CatalogExplorer({ page, navigate, home, connection, client }: {
-  page: CatalogPage; navigate: Navigate; home: () => void; connection: ConnectionState; client?: EducationClient;
+export function CatalogExplorer({ page, navigate, home, connection, client, actions }: {
+  page: CatalogPage; navigate: Navigate; home: () => void; connection: ConnectionState; client?: EducationClient; actions?: ClassroomActions;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [page]);
@@ -90,6 +112,6 @@ export function CatalogExplorer({ page, navigate, home, connection, client }: {
       ? 'Student connection unavailable. Reopen the student application.' : 'Waiting for the student connection…'}</p>
       : page.level === 'subject' ? <><h2>Chapters</h2><Options items={page.subject.chapters.map(c => ({ id: c.chapterId, label: c.label }))}
         empty="No chapters are listed for this subject." choose={id => { const next = chooseChapter(page.subject, id); if (next) navigate(next); }}/></>
-      : <div key={key}><LiveRead page={page} client={client} navigate={navigate}/></div>}
+      : <div key={key}><LiveRead actions={actions} page={page} client={client} navigate={navigate}/></div>}
   </section>;
 }

@@ -252,3 +252,74 @@ test('a conflicting last entry does not commit the valid prefix of a batch', asy
   body = { subjects: [{ ...subject, chapters: [fresh, summary] }] };
   assert.deepEqual(await reader.catalog({}, lifetime), body);
 });
+
+const sessionInput = { topicId: topic.topicId, requestedLanguage: 'en' } as const;
+const created = { ...sessionInput, state: 'active', startedAt: '2026-01-01T12:00:00.000Z',
+  sessionId: 'session:00000000-0000-4000-8000-000000000001' };
+
+test('session creation sends exactly one fixed authenticated JSON POST', async t => {
+  const send = t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    assert.equal(path, '/api/education/v1/sessions');
+    assert.deepEqual([init.method, init.mode, init.redirect, init.cache], ['POST', 'same-origin', 'error', 'no-store']);
+    assert.deepEqual(JSON.parse(String(init.body)), sessionInput);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('Content-Type'), 'application/json');
+    assert.equal(headers.get('x-myra-student-launch'), 'test-only');
+    return Response.json(created, { status: 201 });
+  });
+  assert.deepEqual(await client.createSession(sessionInput, lifetime), created);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('local validation and prior disposal reject before dispatch', async t => {
+  const send = t.mock.method(globalThis, 'fetch', () => { throw Error(); });
+  for (const fields of [{ topicId: 'bad' }, { requestedLanguage: 'unknown' }, { lessonId: 'demo:lesson:x' }, { learnerId: 'x' }]) {
+    await assert.rejects(client.createSession({ ...sessionInput, ...fields } as typeof sessionInput, lifetime), { kind: 'local' });
+  }
+  await assert.rejects(client.createSession(sessionInput, AbortSignal.abort()), { kind: 'local' });
+  const disposed = createEducationClient('test-only', AbortSignal.abort());
+  await assert.rejects(disposed.createSession(sessionInput, lifetime), { kind: 'local' });
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test('session outcomes distinguish proven pre-insert failures from ambiguous responses', async t => {
+  const responses = [
+    Response.json({ error: { code: 'INVALID_REQUEST', message: 'Invalid request.' } }, { status: 400 }),
+    Response.json({}, { status: 201 }), Response.json({ ...created, topicId: 'demo:topic:other' }, { status: 201 }),
+    Response.json({ ...created, requestedLanguage: 'mr' }, { status: 201 }),
+    Response.json({ ...created, startedAt: '2026-02-31T00:00:00.000Z' }, { status: 201 }),
+    Response.json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Unavailable.' } }, { status: 503 }),
+  ];
+  const send = t.mock.method(globalThis, 'fetch', async () => {
+    const res = responses.shift();
+    if (!res) throw Error('lost connection');
+    return res;
+  });
+  for (const kind of ['rejected', ...Array(6).fill('unconfirmed')]) {
+    await assert.rejects(client.createSession(sessionInput, lifetime), { kind });
+  }
+  assert.equal(send.mock.callCount(), 7);
+});
+
+for (const reason of ['deadline', 'cancel', 'dispose']) {
+  test('incomplete POST body remains unconfirmed on ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const connection = new AbortController();
+    const caller = new AbortController();
+    const reader = createEducationClient('test-only', connection.signal);
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const send = t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => ({
+      status: 201, json: () => new Promise((_, reject) => {
+        init.signal!.addEventListener('abort', () => reject(Error()));
+        started();
+      }),
+    }));
+    const result = assert.rejects(reader.createSession(sessionInput, caller.signal), { kind: 'unconfirmed' });
+    await reading;
+    if (reason === 'deadline') t.mock.timers.tick(5000);
+    else (reason === 'cancel' ? caller : connection).abort();
+    await result;
+    assert.equal(send.mock.callCount(), 1);
+  });
+}
