@@ -1,5 +1,5 @@
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
-  GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse } from '../../../shared/education/contracts.v1';
+  GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse } from '../../../shared/education/contracts.v1';
 
 export const readMessages = {
   access: 'Access was denied. Reopen the student application.',
@@ -71,6 +71,33 @@ function topic(v: unknown): v is GetTopicResponse {
     && Array.isArray(v.references) && v.references.every(r => reference(r) && r.chapterId === v.chapterId);
 }
 
+export class SessionCreationError extends Error {
+  constructor(readonly kind: 'local' | 'rejected' | 'unconfirmed') {
+    super({
+      local: 'The classroom request could not be sent.',
+      rejected: 'The backend declined the classroom request.',
+      unconfirmed: 'Session creation could not be confirmed. A session may already exist.',
+    }[kind]);
+  }
+}
+
+function createdSession(value: unknown, request: StartSessionRequest): value is StartSessionResponse {
+  return record(value) && value.topicId === request.topicId && value.requestedLanguage === request.requestedLanguage
+    && value.state === 'active' && typeof value.sessionId === 'string' && value.sessionId.length === 44
+    && /^session:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.sessionId)
+    && reviewTime(value.startedAt) && new Date(value.startedAt as string).toISOString() === value.startedAt;
+}
+
+function rejectedBeforeCreation(status: number, value: unknown) {
+  if (!record(value) || !record(value.error) || !text(value.error.message)) return false;
+  const code = value.error.code;
+  // UNKNOWN_ID and learner errors can also originate from the read after INSERT.
+  return ([400, 413, 415].includes(status) && code === 'INVALID_REQUEST')
+    || ([401, 403].includes(status) && code === 'ACCESS_DENIED')
+    || (status === 404 && code === 'NOT_FOUND')
+    || (status === 503 && code === 'CONTENT_UNAVAILABLE');
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -133,6 +160,37 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async createSession(input: StartSessionRequest, caller: AbortSignal): Promise<StartSessionResponse> {
+      if (caller.aborted || lifetime.aborted || !record(input) || !id(input.topicId, 'topic')
+        || !['en', 'mr', 'mixed'].includes(input.requestedLanguage)
+        || Object.keys(input).some(key => key !== 'topicId' && key !== 'requestedLanguage')) {
+        throw new SessionCreationError('local');
+      }
+      // Only these two bounded fields are sent. The synthetic route authorizes no lesson IDs.
+      const request = { topicId: input.topicId, requestedLanguage: input.requestedLanguage };
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+      const timeoutMs = 5000; // One local SQLite insert and read, without inference.
+      const expires = performance.now() + timeoutMs;
+      const timer = setTimeout(() => deadline.abort(), timeoutMs);
+      try {
+        const response = await fetch('/api/education/v1/sessions', {
+          method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+          headers: { 'Content-Type': 'application/json', 'x-myra-student-launch': capability },
+          body: JSON.stringify(request),
+        });
+        const body: unknown = await response.json();
+        const accepted = response.status === 201 && createdSession(body, request) ? body : undefined;
+        const rejected = rejectedBeforeCreation(response.status, body);
+        if (signal.aborted || performance.now() >= expires) throw new SessionCreationError('unconfirmed');
+        if (accepted) return accepted;
+        throw new SessionCreationError(rejected ? 'rejected' : 'unconfirmed');
+      } catch (error) {
+        throw error instanceof SessionCreationError ? error : new SessionCreationError('unconfirmed');
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async catalog({ language }: GetCatalogRequest, signal: AbortSignal) {
       if (language !== undefined && !['en', 'mr', 'mixed'].includes(language)) throw new ReadError('invalid');
       const path = 'catalog' + (language ? '?' + new URLSearchParams({ language }) : '');
