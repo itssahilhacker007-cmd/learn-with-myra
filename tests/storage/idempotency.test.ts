@@ -101,17 +101,19 @@ test('malformed stored terminal response and expired retry key fail closed', asy
     const reservation = reserve(db, learners[0].context, SYNTHETIC_LEDGER,
       key, { message: 'safe' }, 1_500, isResult);
     if (reservation.kind !== 'reserved') throw new Error('Expected reservation');
-    finish(db, learners[0].context, SYNTHETIC_LEDGER, key, reservation.leaseToken,
-      1_600, 200, { ok: true }, isResult);
-    db.prepare("UPDATE idempotency_ledger SET response_json = '{bad' WHERE learner_id = ?")
-      .run(learners[0].learnerId);
+    // Seed each corrupt terminal result at finalization. Terminal teaching rows are immutable.
+    const seed = db.prepare(`UPDATE idempotency_ledger SET state='completed', response_json=?, response_status=?,
+      lease_token=NULL, lease_until_ms=NULL WHERE client_request_id=? AND state='pending'`);
+    seed.run('{bad', 200, key.clientRequestId);
     assert.throws(() => reserve(db, learners[0].context, SYNTHETIC_LEDGER,
       key, { message: 'safe' }, 1_700, isResult), /CORRUPT_RESPONSE/);
-    db.prepare("UPDATE idempotency_ledger SET response_json = '{\"ok\":true}', response_status = 500 WHERE learner_id = ?")
-      .run(learners[0].learnerId);
+    const second = { ...key, clientRequestId: REQUEST_IDS.second };
+    assert.equal(reserve(db, learners[0].context, SYNTHETIC_LEDGER, second, { message: 'safe' },
+      1_500, isResult).kind, 'reserved');
+    seed.run('{"ok":true}', 500, second.clientRequestId);
     assert.throws(() => reserve(db, learners[0].context, SYNTHETIC_LEDGER,
-      key, { message: 'safe' }, 1_700, isResult), /CORRUPT_RESPONSE/);
+      second, { message: 'safe' }, 1_700, isResult), /CORRUPT_RESPONSE/);
     assert.throws(() => reserve(db, learners[0].context, SYNTHETIC_LEDGER,
       key, { message: 'safe' }, 61_500, isResult), /EXPIRED_KEY/);
-    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n, 2);
   }));

@@ -10,7 +10,7 @@ export interface LedgerKey { operation: LedgerOperation; resourceId: string; cli
 export interface LedgerConfig { secret: Uint8Array; retryWindowMs: number; leaseMs: number; maxResponseBytes?: number }
 export type ResponseValidator<T> = (value: unknown) => value is T;
 export type Reservation<T> = { kind: 'reserved'; leaseToken: string } | { kind: 'busy' }
-  | { kind: 'replay'; status: number; response: T };
+  | { kind: 'replay'; status: number; response: T; unrestrictedEpoch?: number };
 
 export class IdempotencyError extends Error {
   constructor(readonly code: 'INVALID_REQUEST' | 'CONFLICT' | 'EXPIRED_KEY' | 'STALE_LEASE'
@@ -116,7 +116,7 @@ export function reserveInTransaction<T>(db: StudentDatabase, context: Authorized
   const key = validatedKey(rawKey);
   const learnerId = ownedResource(db, context, key);
   const mac = payloadMac(config, key, payload);
-  const row = db.prepare(`SELECT payload_mac, state, lease_until_ms, response_status, response_json, expires_at_ms
+  const row = db.prepare(`SELECT *
     FROM idempotency_ledger WHERE learner_id = ? AND operation = ? AND resource_id = ? AND client_request_id = ?`)
     .get(learnerId, key.operation, key.resourceId, key.clientRequestId) as Record<string, unknown> | undefined;
   if (row) {
@@ -133,7 +133,10 @@ export function reserveInTransaction<T>(db: StudentDatabase, context: Authorized
       try { parsed = JSON.parse(row.response_json); }
       catch { throw new IdempotencyError('CORRUPT_RESPONSE'); }
       if (!validateResponse(parsed)) throw new IdempotencyError('CORRUPT_RESPONSE');
-      return { kind: 'replay', status: row.response_status, response: parsed };
+      const unrestricted = row.teaching_unrestricted === 1 && typeof row.teaching_epoch === 'number'
+        && Number.isSafeInteger(row.teaching_epoch) && row.teaching_epoch >= 0;
+      return { kind: 'replay', status: row.response_status, response: parsed,
+        ...(unrestricted ? { unrestrictedEpoch: row.teaching_epoch as number } : {}) };
     }
     if (row.state !== 'pending' || !Number.isSafeInteger(row.lease_until_ms)) {
       throw new IdempotencyError('CORRUPT_RESPONSE');
@@ -158,7 +161,8 @@ export function reserveInTransaction<T>(db: StudentDatabase, context: Authorized
 
 export function finishInTransaction<T>(db: StudentDatabase, context: AuthorizedLearnerContext,
   config: LedgerConfig, rawKey: LedgerKey, leaseToken: string, nowMs: number,
-  status: number, response: T, validateResponse: ResponseValidator<T>): void {
+  status: number, response: T, validateResponse: ResponseValidator<T>,
+  teaching?: { epoch: number; unrestricted: boolean }): void {
   if (!db.isTransaction) throw new IdempotencyError('INVALID_REQUEST');
   configValid(config); currentTime(nowMs, config);
   const key = validatedKey(rawKey);
@@ -169,11 +173,13 @@ export function finishInTransaction<T>(db: StudentDatabase, context: AuthorizedL
   if (encoder.encode(json).byteLength > (config.maxResponseBytes ?? 32_768)) {
     throw new IdempotencyError('RESPONSE_TOO_LARGE');
   }
-  const result = db.prepare(`UPDATE idempotency_ledger SET state = ?, lease_token = NULL,
+  const authorizationFields = teaching ? 'teaching_epoch = ?, teaching_unrestricted = ?,' : '';
+  const result = db.prepare(`UPDATE idempotency_ledger SET ${authorizationFields} state = ?, lease_token = NULL,
     lease_until_ms = NULL, response_status = ?, response_json = ?, updated_at_ms = ?
     WHERE learner_id = ? AND operation = ? AND resource_id = ? AND client_request_id = ?
       AND state = 'pending' AND lease_token = ? AND lease_until_ms > ? AND expires_at_ms > ?`)
-    .run(status < 400 ? 'completed' : 'failed', status, json, nowMs, learnerId,
+    .run(...(teaching ? [teaching.epoch, Number(teaching.unrestricted)] : []),
+      status < 400 ? 'completed' : 'failed', status, json, nowMs, learnerId,
       key.operation, key.resourceId, key.clientRequestId, leaseToken, nowMs, nowMs);
   if (result.changes !== 1) throw new IdempotencyError('STALE_LEASE');
 }
