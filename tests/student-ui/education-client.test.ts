@@ -186,3 +186,69 @@ test('canonical ID boundaries apply to response data and before outgoing fetch',
     await assert.rejects(client.catalog({}, lifetime), invalid);
   }
 });
+
+const handoffs = [
+  ['catalog', 'caller'], ['catalog', 'disposal'], ['catalog', 'timeout'],
+  ['chapter', 'caller'], ['topic', 'caller'],
+] as const;
+
+for (const [resource, ending] of handoffs) {
+  test(`${resource} membership stays unclaimed when ${ending} interrupts the body-to-commit handoff`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const launch = new AbortController();
+    const caller = new AbortController();
+    const reader = createEducationClient('test-only', launch.signal);
+    function bodyForParent(alternate: boolean) {
+      const subjectId = alternate ? 'demo:subject:second' : subject.subjectId;
+      if (resource === 'catalog') return { subjects: [{ ...subject, subjectId }] };
+      if (resource === 'chapter') return { ...chapter, subjectId, topics: [topicSummary] };
+      return { ...topic, chapterId: alternate ? 'demo:chapter:second' : topic.chapterId };
+    }
+    const first = bodyForParent(false);
+    const second = bodyForParent(true);
+    function read(signal: AbortSignal) {
+      if (resource === 'catalog') return reader.catalog({}, signal);
+      if (resource === 'chapter') return reader.chapter(chapter, signal);
+      return reader.topic(topic, signal);
+    }
+    let resolveBody!: (body: unknown) => void;
+    const pendingBody = new Promise(resolve => { resolveBody = resolve; });
+    let reading!: () => void;
+    const readingBody = new Promise<void>(resolve => { reading = resolve; });
+    const response = { ok: true, status: 200, json() { reading(); return pendingBody; } };
+    const request = t.mock.method(globalThis, 'fetch', async () => response);
+    const pending = read(caller.signal);
+    await readingBody;
+    resolveBody(first);
+    // Let JSON error handling and the validated-body continuation run before cancellation.
+    queueMicrotask(() => queueMicrotask(() => {
+      if (ending === 'caller') caller.abort();
+      if (ending === 'disposal') launch.abort();
+      if (ending === 'timeout') t.mock.timers.tick(5000);
+    }));
+    await assert.rejects(pending, { kind: ending === 'timeout' ? 'timeout' : 'cancelled' });
+    if (ending === 'disposal') {
+      await assert.rejects(read(lifetime), { kind: 'cancelled' });
+      assert.equal(request.mock.callCount(), 1);
+      return;
+    }
+    request.mock.mockImplementation(async () => Response.json(second));
+    assert.deepEqual(await read(lifetime), second);
+    assert.deepEqual(await read(lifetime), second);
+    request.mock.mockImplementation(async () => Response.json(first));
+    await assert.rejects(read(lifetime), invalid);
+  });
+}
+
+test('a conflicting last entry does not commit the valid prefix of a batch', async t => {
+  const reader = createEducationClient('test-only', lifetime);
+  let body = { subjects: [subject] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  await reader.catalog({}, lifetime);
+  const fresh = { ...summary, chapterId: 'demo:chapter:fresh' as typeof summary.chapterId };
+  const other = { ...subject, subjectId: 'demo:subject:other' as typeof subject.subjectId };
+  body = { subjects: [{ ...other, chapters: [fresh, summary] }] };
+  await assert.rejects(reader.catalog({}, lifetime), invalid);
+  body = { subjects: [{ ...subject, chapters: [fresh, summary] }] };
+  assert.deepEqual(await reader.catalog({}, lifetime), body);
+});

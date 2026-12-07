@@ -75,39 +75,53 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
   const parents = new Map<string, string>();
-  function rememberMembership(entries: [string, string][]) {
+  type Membership = [string, string][];
+  function commitMembership(entries: Membership, signal: AbortSignal, expiresAt: number) {
     const seen = new Set<string>();
     for (const [child, parent] of entries) {
       if (seen.has(child) || (parents.has(child) && parents.get(child) !== parent)) throw new ReadError('invalid');
       seen.add(child);
     }
+    // This check and the complete batch write are one synchronous completion point.
+    signal.throwIfAborted();
+    if (performance.now() >= expiresAt) throw new ReadError('timeout');
     for (const [child, parent] of entries) parents.set(child, parent);
   }
 
-  async function read<T>(path: string, validate: (v: unknown) => v is T, caller: AbortSignal): Promise<T> {
+  async function fetchValidated<T>(path: string, validate: (v: unknown) => v is T, signal: AbortSignal): Promise<T> {
+    const response = await fetch('/api/education/v1/' + path, {
+      method: 'GET', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { 'x-myra-student-launch': capability }, signal,
+    });
+    if (response.status === 401 || response.status === 403) throw new ReadError('access');
+    if (response.status === 400) throw new ReadError('invalid');
+    if (response.status === 504) throw new ReadError('timeout');
+    if (response.status === 503) throw new ReadError('unavailable');
+    if (response.status === 404) {
+      const error: unknown = await response.json().catch(() => null);
+      const missing = record(error) && record(error.error) && error.error.code === 'UNKNOWN_ID';
+      throw new ReadError(missing ? 'missing' : 'unavailable');
+    }
+    if (!response.ok) throw new ReadError('server');
+    const body: unknown = await response.json().catch(() => { throw new ReadError('invalid'); });
+    signal.throwIfAborted();
+    if (!validate(body)) throw new ReadError('invalid');
+    return body;
+  }
+
+  async function read<T>(path: string, validate: (v: unknown) => v is T, caller: AbortSignal,
+    membership: (data: T) => Membership): Promise<T> {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 5000);
+    const timeoutMs = 5000;
+    const expiresAt = performance.now() + timeoutMs;
+    const timer = setTimeout(() => deadline.abort(), timeoutMs);
     const signal = AbortSignal.any([deadline.signal, caller, lifetime]);
     try {
       signal.throwIfAborted();
-      const response = await fetch('/api/education/v1/' + path, {
-        method: 'GET', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-        headers: { 'x-myra-student-launch': capability }, signal,
-      });
-      if (response.status === 401 || response.status === 403) throw new ReadError('access');
-      if (response.status === 400) throw new ReadError('invalid');
-      if (response.status === 504) throw new ReadError('timeout');
-      if (response.status === 503) throw new ReadError('unavailable');
-      if (response.status === 404) {
-        const error: unknown = await response.json().catch(() => null);
-        const missing = record(error) && record(error.error) && error.error.code === 'UNKNOWN_ID';
-        throw new ReadError(missing ? 'missing' : 'unavailable');
-      }
-      if (!response.ok) throw new ReadError('server');
-      const body: unknown = await response.json().catch(() => { throw new ReadError('invalid'); });
+      const data = await fetchValidated(path, validate, signal);
       signal.throwIfAborted();
-      if (!validate(body)) throw new ReadError('invalid');
-      return body;
+      commitMembership(membership(data), signal, expiresAt);
+      return data;
     } catch (error) {
       if (caller.aborted || lifetime.aborted) throw new ReadError('cancelled');
       if (deadline.signal.aborted) throw new ReadError('timeout');
@@ -121,31 +135,32 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
   return {
     async catalog({ language }: GetCatalogRequest, signal: AbortSignal) {
       if (language !== undefined && !['en', 'mr', 'mixed'].includes(language)) throw new ReadError('invalid');
-      const data = await read('catalog' + (language ? '?' + new URLSearchParams({ language }) : ''), catalog, signal);
-      const subjects = new Set(data.subjects.map(s => s.subjectId));
-      if (subjects.size !== data.subjects.length) throw new ReadError('invalid');
-      const entries: [string, string][] = [];
-      for (const subject of data.subjects) {
-        for (const chapter of subject.chapters) entries.push([chapter.chapterId, subject.subjectId]);
-      }
-      rememberMembership(entries);
-      return data;
+      const path = 'catalog' + (language ? '?' + new URLSearchParams({ language }) : '');
+      return read(path, catalog, signal, data => {
+        const subjects = new Set(data.subjects.map(s => s.subjectId));
+        if (subjects.size !== data.subjects.length) throw new ReadError('invalid');
+        const entries: Membership = [];
+        for (const subject of data.subjects) {
+          for (const chapter of subject.chapters) entries.push([chapter.chapterId, subject.subjectId]);
+        }
+        return entries;
+      });
     },
     async chapter({ chapterId }: GetChapterRequest, signal: AbortSignal) {
       if (!id(chapterId, 'chapter')) throw new ReadError('invalid');
-      const data = await read('chapters/' + chapterId, chapter, signal);
-      if (data.chapterId !== chapterId) throw new ReadError('invalid');
-      const entries: [string, string][] = [[chapterId, data.subjectId]];
-      for (const topic of data.topics) entries.push([topic.topicId, chapterId]);
-      rememberMembership(entries);
-      return data;
+      return read('chapters/' + chapterId, chapter, signal, data => {
+        if (data.chapterId !== chapterId) throw new ReadError('invalid');
+        const entries: Membership = [[chapterId, data.subjectId]];
+        for (const topic of data.topics) entries.push([topic.topicId, chapterId]);
+        return entries;
+      });
     },
     async topic({ topicId }: GetTopicRequest, signal: AbortSignal) {
       if (!id(topicId, 'topic')) throw new ReadError('invalid');
-      const data = await read('topics/' + topicId, topic, signal);
-      if (data.topicId !== topicId) throw new ReadError('invalid');
-      rememberMembership([[topicId, data.chapterId]]);
-      return data;
+      return read('topics/' + topicId, topic, signal, data => {
+        if (data.topicId !== topicId) throw new ReadError('invalid');
+        return [[topicId, data.chapterId]];
+      });
     },
   };
 }
