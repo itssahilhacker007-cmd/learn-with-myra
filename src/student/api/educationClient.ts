@@ -1,5 +1,6 @@
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
-  GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse } from '../../../shared/education/contracts.v1';
+  GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse,
+  RequestTeachingRequest, RequestTeachingResponse } from '../../../shared/education/contracts.v1';
 
 export const readMessages = {
   access: 'Access was denied. Reopen the student application.',
@@ -98,6 +99,60 @@ function rejectedBeforeCreation(status: number, value: unknown) {
     || (status === 503 && code === 'CONTENT_UNAVAILABLE');
 }
 
+export class TeachingError extends Error {
+  constructor(readonly kind: 'local' | 'rejected' | 'inactive' | 'withheld' | 'unconfirmed') {
+    super(kind);
+  }
+}
+
+function issuedId(value: unknown, prefix: 'session' | 'turn') {
+  if (typeof value !== 'string' || !value.startsWith(prefix + ':')) return false;
+  const uuid = value.slice(prefix.length + 1);
+  return uuid.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid);
+}
+
+function keysWithin(row: Record<string, unknown>, keys: string[]) {
+  return Object.keys(row).every(key => keys.includes(key));
+}
+
+function language(value: unknown) {
+  return value === 'en' || value === 'mr' || value === 'mixed';
+}
+
+function teachingResponse(v: unknown, session: StartSessionResponse): v is RequestTeachingResponse {
+  if (!record(v) || !keysWithin(v, ['schemaVersion', 'sessionId', 'turnId', 'topicId', 'requestedLanguage',
+    'responseLanguage', 'languageFallback', 'intent', 'state', 'explanation', 'explanationReview', 'hint',
+    'followUp', 'verifiedRefs', 'recommendedAssetId', 'recommendedActivityId'])) return false;
+  const { hint, followUp } = v;
+  return v.schemaVersion === 1 && v.sessionId === session.sessionId && issuedId(v.turnId, 'turn')
+    && v.topicId === session.topicId && v.requestedLanguage === session.requestedLanguage
+    && language(v.responseLanguage) && v.languageFallback === (v.responseLanguage !== v.requestedLanguage)
+    && ['explain', 'hint', 'check', 'redirect'].includes(v.intent as string)
+    && ['ready', 'uncertain', 'content_unavailable'].includes(v.state as string)
+    && ['unreviewed_ai', 'reviewed', 'system_fallback'].includes(v.explanationReview as string)
+    && text(v.explanation, 8000)
+    && (hint === undefined || (record(hint) && keysWithin(hint, ['level', 'text'])
+      && [1, 2, 3].includes(hint.level as number) && text(hint.text, 2000)))
+    && (followUp === undefined || (record(followUp) && keysWithin(followUp, ['questionId', 'prompt'])
+      && text(followUp.prompt, 700) && (followUp.questionId === undefined || id(followUp.questionId, 'question'))))
+    && (v.recommendedAssetId == null || id(v.recommendedAssetId, 'asset'))
+    && (v.recommendedActivityId == null || id(v.recommendedActivityId, 'activity'))
+    // Only the synthetic teaching API is mounted in this launch. Its verified reference list is always empty.
+    && Array.isArray(v.verifiedRefs) && v.verifiedRefs.length === 0;
+}
+
+function teachingFailure(status: number, body: unknown): TeachingError {
+  if (record(body) && record(body.error) && text(body.error.message, 500)) {
+    const code = body.error.code;
+    if (status === 409 && code === 'SESSION_NOT_ACTIVE') return new TeachingError('inactive');
+    if (status === 409 && code === 'BUSY') return new TeachingError('withheld');
+    if (([400, 413, 415].includes(status) && code === 'INVALID_REQUEST')
+      || ([401, 403].includes(status) && code === 'ACCESS_DENIED')
+      || (status === 404 && (code === 'UNKNOWN_ID' || code === 'NOT_FOUND'))) return new TeachingError('rejected');
+  }
+  return new TeachingError('unconfirmed');
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -160,6 +215,32 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async explain(session: StartSessionResponse, input: RequestTeachingRequest, caller: AbortSignal): Promise<RequestTeachingResponse> {
+      if (caller.aborted || lifetime.aborted || !record(session) || session.state !== 'active'
+        || !issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || !language(session.requestedLanguage)
+        || !record(input) || !keysWithin(input, ['conceptId', 'intent']) || input.intent !== 'explain'
+        || !id(input.conceptId, 'concept')) throw new TeachingError('local');
+      const body = JSON.stringify({ conceptId: input.conceptId, intent: 'explain' });
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+      const expires = performance.now() + 35_000;
+      const timer = setTimeout(() => deadline.abort(), 35_000);
+      try {
+        const response = await fetch('/api/education/v1/sessions/' + session.sessionId + '/teaching', {
+          method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+          headers: { 'Content-Type': 'application/json', 'x-myra-student-launch': capability }, body,
+        });
+        const value: unknown = await response.json();
+        const accepted = response.status === 200 && teachingResponse(value, session) ? value : undefined;
+        if (signal.aborted || performance.now() >= expires) throw new TeachingError('unconfirmed');
+        if (accepted) return accepted;
+        throw teachingFailure(response.status, value);
+      } catch (error) {
+        throw error instanceof TeachingError ? error : new TeachingError('unconfirmed');
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async createSession(input: StartSessionRequest, caller: AbortSignal): Promise<StartSessionResponse> {
       if (caller.aborted || lifetime.aborted || !record(input) || !id(input.topicId, 'topic')
         || !['en', 'mr', 'mixed'].includes(input.requestedLanguage)
