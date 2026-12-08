@@ -409,3 +409,38 @@ for (const end of ['timeout', 'dispose', 'validation deadline']) {
     assert.equal(send.mock.callCount(), 1);
   });
 }
+
+test('returned question and recommendation IDs observe their respective catalog boundaries', async t => {
+  let extra: Record<string, unknown> = {};
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...delivery, ...extra }));
+  const request = () => client.explain(teachingSession, explain, lifetime);
+  const question = (questionId: unknown) => ({ followUp: { questionId, prompt: 'What do you observe?' } });
+  const prefix = 'demo:question:';
+  for (const size of [120, 121, 160 - prefix.length]) {
+    const questionId = prefix + 'a'.repeat(size);
+    extra = question(questionId);
+    assert.equal((await request()).followUp?.questionId, questionId);
+  }
+  for (const invalid of [prefix + 'a'.repeat(161 - prefix.length), 'demo:asset:x', ':question:x', prefix,
+    'other:question:x', 'DEMO:question:x', prefix + 'A', prefix + '_x', prefix + '-x', prefix + '../x', 2, null]) {
+    extra = question(invalid);
+    await assert.rejects(request(), { kind: 'unconfirmed' });
+  }
+  for (const [field, kind] of [['recommendedAssetId','asset'], ['recommendedActivityId','activity']] as const) {
+    const final = 'A_'.repeat(60);
+    const namespace = 'n'.repeat(160 - kind.length - 2 - final.length);
+    for (const valid of [null, namespace + ':' + kind + ':' + final]) {
+      extra = { [field]: valid };
+      assert.equal((await request())[field], valid);
+    }
+    for (const invalid of ['demo:' + kind + ':' + final + 'a', namespace + 'x:' + kind + ':' + final,
+      'demo:question:x', 'demo:' + kind + ':../x', 1]) {
+      extra = { [field]: invalid };
+      await assert.rejects(request(), { kind: 'unconfirmed' });
+    }
+  }
+  extra = {};
+  const plain = await request();
+  assert.equal(plain.recommendedAssetId, undefined);
+  assert.equal(plain.recommendedActivityId, undefined);
+});

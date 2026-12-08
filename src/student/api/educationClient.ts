@@ -66,6 +66,7 @@ function topic(v: unknown): v is GetTopicResponse {
   return record(v) && id(v.topicId, 'topic') && id(v.chapterId, 'chapter') && text(v.title)
     && Array.isArray(v.concepts) && v.concepts.every(c => record(c) && c.topicId === v.topicId
       && id(c.conceptId, 'concept') && text(c.label))
+    && new Set(v.concepts.map(c => c.conceptId)).size === v.concepts.length
     && Array.isArray(v.objectives) && v.objectives.every(o => record(o) && o.topicId === v.topicId
       && id(o.objectiveId, 'objective') && text(o.description))
     && Array.isArray(v.lessonIds) && v.lessonIds.every(l => id(l, 'lesson'))
@@ -119,6 +120,13 @@ function language(value: unknown) {
   return value === 'en' || value === 'mr' || value === 'mixed';
 }
 
+// Follow-ups carry curriculum-package IDs, not outgoing route parameters.
+function publicQuestionId(value: unknown, topicId: string): boolean {
+  if (typeof value !== 'string' || value.length > 160) return false;
+  const match = /^([a-z][a-z0-9-]{0,31}):question:[a-z0-9][a-z0-9-]*$/.exec(value);
+  return match !== null && topicId.startsWith(match[1] + ':');
+}
+
 function teachingResponse(v: unknown, session: StartSessionResponse): v is RequestTeachingResponse {
   if (!record(v) || !keysWithin(v, ['schemaVersion', 'sessionId', 'turnId', 'topicId', 'requestedLanguage',
     'responseLanguage', 'languageFallback', 'intent', 'state', 'explanation', 'explanationReview', 'hint',
@@ -134,7 +142,7 @@ function teachingResponse(v: unknown, session: StartSessionResponse): v is Reque
     && (hint === undefined || (record(hint) && keysWithin(hint, ['level', 'text'])
       && [1, 2, 3].includes(hint.level as number) && text(hint.text, 2000)))
     && (followUp === undefined || (record(followUp) && keysWithin(followUp, ['questionId', 'prompt'])
-      && text(followUp.prompt, 700) && (followUp.questionId === undefined || id(followUp.questionId, 'question'))))
+      && text(followUp.prompt, 700) && (followUp.questionId === undefined || publicQuestionId(followUp.questionId, session.topicId))))
     && (v.recommendedAssetId == null || id(v.recommendedAssetId, 'asset'))
     && (v.recommendedActivityId == null || id(v.recommendedActivityId, 'activity'))
     // Only the synthetic teaching API is mounted in this launch. Its verified reference list is always empty.

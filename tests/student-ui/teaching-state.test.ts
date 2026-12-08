@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createTeachingOwner, type Established } from '../../src/student/classroom/teachingState';
-import { TeachingError } from '../../src/student/api/educationClient';
+import { createEducationClient, TeachingError } from '../../src/student/api/educationClient';
 import type { RequestTeachingResponse } from '../../shared/education/contracts.v1';
 
 const topic = { topicId: 'demo:topic:one' as const, title: 'Topic', objectiveIds: [] };
@@ -75,4 +75,25 @@ test('disposal cancels the old owner and a late response cannot publish', async 
   await owner.start(second.conceptId);
   assert.equal(calls, 1);
   assert.equal(owner.snapshot().status, 'unavailable');
+});
+
+test('long public question ID is delivered for its concept and permits a deliberate new action', async t => {
+  const questionId = ('demo:question:' + 'a'.repeat(121)) as `demo:question:${string}`;
+  assert.equal(questionId.length, 135);
+  const followUp = { questionId, prompt: 'What changes when the model turns?' };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + url);
+    return Response.json({ ...response, intent: 'check', followUp });
+  });
+  const owner = createTeachingOwner(classroom, createEducationClient('test-only', new AbortController().signal));
+  for (const selected of [concept, second]) {
+    await owner.start(selected.conceptId);
+    const state = owner.snapshot();
+    assert.equal(state.status, 'delivered');
+    assert.ok(state.status === 'delivered');
+    assert.deepEqual(state.response.followUp, followUp);
+    assert.deepEqual(state.attempt.concept, selected);
+  }
+  assert.deepEqual(calls, Array(2).fill('POST /api/education/v1/sessions/' + classroom.session.sessionId + '/teaching'));
 });
