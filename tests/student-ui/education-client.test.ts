@@ -444,3 +444,73 @@ test('returned question and recommendation IDs observe their respective catalog 
   assert.equal(plain.recommendedAssetId, undefined);
   assert.equal(plain.recommendedActivityId, undefined);
 });
+
+const messageRequest = { message: '  प्रकाश का बदलतो?\nWhy?  ', clientRequestId: '00000000-0000-4000-8000-000000000003' };
+test('messages preserve Unicode, exact body and authenticated transport, with bounded local validation', async t => {
+  const calls: string[] = [];
+  const body = { ...delivery, state: 'uncertain', explanationReview: 'system_fallback',
+    followUp: { prompt: 'What changed?', questionId: 'demo:question:' + 'a'.repeat(121) } };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/education/v1/sessions/' + teachingSession.sessionId + '/messages');
+    assert.deepEqual([init.method, init.mode, init.redirect, init.cache], ['POST','same-origin','error','no-store']);
+    assert.deepEqual(Object.fromEntries(new Headers(init.headers)), { 'content-type': 'application/json', 'x-myra-student-launch': 'test-only' });
+    calls.push(String(init.body));
+    return Response.json(body);
+  });
+  for (const change of [{ message: '   ' }, { message: 'x'.repeat(2001) }, { message: '\u0001'.repeat(1500) },
+    { clientRequestId: 'invalid' }, { clientRequestId: '00000000-0000-0000-8000-000000000003' }, { language: 'mr' }]) {
+    await assert.rejects(client.message(teachingSession, { ...messageRequest, ...change }, lifetime), { kind: 'local' });
+  }
+  await assert.rejects(client.message(teachingSession, messageRequest, AbortSignal.abort()), { kind: 'local' });
+  await assert.rejects(client.message({ ...teachingSession, sessionId: 'session:../x' }, messageRequest, lifetime), { kind: 'local' });
+  for (const message of [messageRequest.message, 'क'.repeat(2000)]) {
+    const input = { ...messageRequest, message };
+    assert.deepEqual(await client.message(teachingSession, input, lifetime), body);
+    assert.equal(calls.at(-1), JSON.stringify(input));
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('message delivery rejects mismatches and classifies only recognized public errors', async t => {
+  let res: Response;
+  const send = t.mock.method(globalThis, 'fetch', async () => res);
+  for (const change of [{ sessionId: 'session:other' }, { topicId: 'demo:topic:other' }, { hint: { level: 4 } },
+    { followUp: { prompt: 'Question?', questionId: 'bad' } }]) {
+    res = Response.json({ ...delivery, ...change });
+    await assert.rejects(client.message(teachingSession, messageRequest, lifetime), { kind: 'unconfirmed' });
+  }
+  for (const [status, code, kind] of [[409,'SESSION_NOT_ACTIVE','inactive'],[409,'BUSY','withheld'],
+    [409,'IDEMPOTENCY_CONFLICT','conflict'],[503,'MODEL_UNAVAILABLE','unconfirmed'],[401,'ACCESS_DENIED','rejected']] as const) {
+    res = Response.json({ error: { code, message: 'Unavailable.' } }, { status });
+    await assert.rejects(client.message(teachingSession, messageRequest, lifetime), { kind });
+  }
+  res = { status: 409, json: async () => { throw new TypeError('body lost'); } } as unknown as Response;
+  await assert.rejects(client.message(teachingSession, messageRequest, lifetime), { kind: 'unconfirmed' });
+  assert.equal(send.mock.callCount(), 10);
+});
+
+for (const reason of ['timeout','dispose','validation']) {
+  test('message acceptance covers body reading and final publication on ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const connection = new AbortController();
+    const reader = createEducationClient('test-only', connection.signal);
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    let finish!: (value: unknown) => void;
+    const send = t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => ({
+      status: 200, json: () => new Promise((resolve, reject) => {
+        finish = resolve; started();
+        init.signal!.addEventListener('abort', reject);
+      }),
+    }));
+    const result = assert.rejects(reader.message(teachingSession, messageRequest, lifetime), { kind: 'unconfirmed' });
+    await reading;
+    if (reason === 'dispose') connection.abort();
+    else if (reason === 'timeout') t.mock.timers.tick(35000);
+    else { now = 35000; finish(delivery); }
+    await result;
+    assert.equal(send.mock.callCount(), 1);
+  });
+}

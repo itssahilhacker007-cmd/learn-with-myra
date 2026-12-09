@@ -116,3 +116,9 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .student-shell .teaching-controls button { justify-self: start; }
 .student-shell .teaching-controls button:disabled { background: var(--border); color: var(--ink); cursor: default; }
 .student-shell .teaching-result p[lang] { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.student-shell .conversation form, .student-shell .exchange { display: grid; gap: 8px; margin-block: 12px; }
+.student-shell .conversation textarea { width: 100%; resize: vertical; padding: 10px; font: inherit; color: var(--ink); }
+.student-shell .conversation button { justify-self: start; }
+.student-shell .conversation button:disabled { color: var(--ink); background: var(--border); cursor: default; }
+.student-shell .exchange > p { white-space: pre-wrap; overflow-wrap: anywhere; }
