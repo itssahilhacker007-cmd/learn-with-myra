@@ -62,3 +62,38 @@ test('an ambiguous catalog reaches the safe error view without either subject co
   assert.match(html, /role="alert">This curriculum item could not be read/);
   assert.doesNotMatch(html, /Ambiguous first|Ambiguous second|catalog-list/);
 });
+
+test('duplicate topic concepts cannot reach classroom entry or teaching', async t => {
+  const reader = createEducationClient('test-only', new AbortController().signal);
+  const chapter = { chapterId: 'demo:chapter:one' as const, label: 'Chapter' };
+  const subject = { subjectId: 'demo:subject:one' as const, label: 'Subject', chapters: [chapter] };
+  const topic = { topicId: 'demo:topic:one' as const, title: 'Topic', objectiveIds: [] };
+  const first = { conceptId: 'demo:concept:first', topicId: topic.topicId, label: 'First' };
+  const body = { ...topic, chapterId: String(chapter.chapterId), objectives: [], references: [], lessonIds: [], concepts: [first, { ...first, label: 'Second' }] };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + url);
+    return Response.json(body);
+  });
+  for (const label of ['Second', 'First']) {
+    body.concepts[1].label = label;
+    const html = await new Promise<string>(resolve => {
+      const stop = startRead(async signal => ({ level: 'topic' as const, data: await reader.topic(topic, signal) }), state => {
+        if (state.status === 'loading') return;
+        resolve(renderToStaticMarkup(<CatalogResult page={{ level: 'topic', subject, chapter, topic }}
+          state={state} navigate={noop} retry={noop} actions={{ state: { status: 'idle' }, start: noop, open: noop }}/>));
+        stop();
+      });
+    });
+    assert.match(html, /role="alert">This curriculum item could not be read/);
+    assert.doesNotMatch(html, /First|Second|Start learning|Explain/);
+  }
+  // A rejected topic must not bind its chapter and poison a later valid read.
+  body.chapterId = 'demo:chapter:two';
+  body.concepts = [first, { ...first, conceptId: 'demo:concept:second', label: 'Second' }];
+  const read = () => reader.topic(topic, new AbortController().signal);
+  assert.deepEqual((await read()).concepts, body.concepts);
+  body.concepts = [];
+  assert.deepEqual((await read()).concepts, []);
+  assert.deepEqual(calls, Array(4).fill('GET /api/education/v1/topics/' + topic.topicId));
+});

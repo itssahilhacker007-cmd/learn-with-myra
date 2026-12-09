@@ -8,6 +8,7 @@ import { observeStudentConnection, type ConnectionState } from './api/studentCon
 import type { EducationClient } from './api/educationClient';
 import { CatalogExplorer } from './catalog/CatalogExplorer';
 
+import { createTeachingOwner } from './classroom/teachingState';
 import { Classroom } from './classroom/Classroom';
 import { createSessionOwner } from './classroom/sessionState';
 
@@ -63,6 +64,13 @@ export function StudentApp() {
     return () => { disconnect(); activeOwner?.dispose(); };
   }, []);
   const established = connection.state === 'connected' && session.status === 'established';
+  const [teaching, setTeaching] = useState<ReturnType<typeof createTeachingOwner>>();
+  useEffect(() => {
+    if (session.status !== 'established' || !connection.client) return;
+    const active = createTeachingOwner(session, connection.client);
+    setTeaching(active);
+    return () => active.dispose();
+  }, [session, connection.client]);
   const [catalogPage, setCatalogPage] = useState<CatalogPage>({ level: 'catalog' });
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(page);
@@ -101,7 +109,7 @@ export function StudentApp() {
             <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive practice is planned.</small></span></div>
             <div><ChartNoAxesColumn aria-hidden="true"/><span><strong>My Progress</strong><small>Your learning record will appear here.</small></span></div>
           </div></section>
-        </> : page === 'Classroom' && established ? <Classroom state={session} teacher={<TeacherFigure/>} back={() => {
+        </> : page === 'Classroom' && established ? <Classroom teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
           setCatalogPage(session.context.page);
           setPage('Subjects');
         }}/> : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}

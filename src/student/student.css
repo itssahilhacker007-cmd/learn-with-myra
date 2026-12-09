@@ -108,3 +108,11 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 @media (max-width: 600px) {
   .student-shell .classroom-panels { grid-template-columns: 1fr; }
 }
+
+.student-shell .classroom-panels > section { min-width: 0; }
+.student-shell .teaching-controls, .student-shell .teaching-result { display: grid; gap: 8px; margin-block: 12px; }
+.student-shell .teaching-controls label { display: grid; gap: 4px; }
+.student-shell .teaching-controls select { width: 100%; min-height: 44px; font: inherit; color: var(--ink); }
+.student-shell .teaching-controls button { justify-self: start; }
+.student-shell .teaching-controls button:disabled { background: var(--border); color: var(--ink); cursor: default; }
+.student-shell .teaching-result p[lang] { white-space: pre-wrap; overflow-wrap: anywhere; }
