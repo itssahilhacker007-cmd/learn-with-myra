@@ -341,13 +341,13 @@ test('explain sends only the bounded canonical teaching request', async t => {
     return Response.json(delivery);
   });
   for (const sessionId of ['session:bad', teachingSession.sessionId + '/teaching']) {
-    await assert.rejects(client.explain({ ...teachingSession, sessionId: sessionId as typeof teachingSession.sessionId }, explain, lifetime), { kind: 'local' });
+    await assert.rejects(client.teach({ ...teachingSession, sessionId: sessionId as typeof teachingSession.sessionId }, explain, lifetime), { kind: 'local' });
   }
-  for (const change of [{ conceptId: 'invalid' }, { intent: 'hint' }, { clientRequestId: 'x' }, { hintLevel: 1 }]) {
-    await assert.rejects(client.explain(teachingSession, { ...explain, ...change } as typeof explain, lifetime), { kind: 'local' });
+  for (const change of [{ conceptId: 'invalid' }, { intent: 'unsupported' }, { clientRequestId: 'x' }, { hintLevel: 1 }]) {
+    await assert.rejects(client.teach(teachingSession, { ...explain, ...change } as typeof explain, lifetime), { kind: 'local' });
   }
-  await assert.rejects(client.explain(teachingSession, explain, AbortSignal.abort()), { kind: 'local' });
-  assert.deepEqual(await client.explain(teachingSession, explain, lifetime), delivery);
+  await assert.rejects(client.teach(teachingSession, explain, AbortSignal.abort()), { kind: 'local' });
+  assert.deepEqual(await client.teach(teachingSession, explain, lifetime), delivery);
   assert.equal(send.mock.callCount(), 1);
 });
 
@@ -359,7 +359,7 @@ test('explain validates public variants, context, nested data and bounds', async
     { intent: 'check', responseLanguage: 'mr', languageFallback: true, followUp: { prompt: 'काय दिसते?' },
       recommendedAssetId: null, recommendedActivityId: 'demo:activity:one' }]) {
     value = { ...delivery, ...change };
-    assert.deepEqual(await client.explain(teachingSession, explain, lifetime), value);
+    assert.deepEqual(await client.teach(teachingSession, explain, lifetime), value);
   }
   for (const change of [{ schemaVersion: 2 }, { sessionId: 'session:other' }, { topicId: 'demo:topic:other' },
     { turnId: 'bad' }, { requestedLanguage: 'mr' }, { responseLanguage: 'mr' }, { intent: 'study' }, { state: 'ok' },
@@ -368,18 +368,18 @@ test('explain validates public variants, context, nested data and bounds', async
     { followUp: { prompt: 'x', questionId: 'bad' } }, { verifiedRefs: [{}] }, { recommendedAssetId: 'bad' },
     { unexpected: true }]) {
     value = { ...delivery, ...change };
-    await assert.rejects(client.explain(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
+    await assert.rejects(client.teach(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
   }
 });
 
 test('teaching errors require recognized status and code, without retries', async t => {
   let response: Response | undefined;
   const send = t.mock.method(globalThis, 'fetch', async () => { if (!response) throw Error(); return response; });
-  await assert.rejects(client.explain(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
+  await assert.rejects(client.teach(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
   for (const [status, code, kind] of [[409,'SESSION_NOT_ACTIVE','inactive'],[409,'BUSY','withheld'],
     [400,'INVALID_REQUEST','rejected'],[503,'SERVICE_UNAVAILABLE','unconfirmed'],[200,'BUSY','unconfirmed']] as const) {
     response = Response.json({ error: { code, message: 'Unavailable.' } }, { status });
-    await assert.rejects(client.explain(teachingSession, explain, lifetime), { kind });
+    await assert.rejects(client.teach(teachingSession, explain, lifetime), { kind });
   }
   assert.equal(send.mock.callCount(), 6);
 });
@@ -400,7 +400,7 @@ for (const end of ['timeout', 'dispose', 'validation deadline']) {
         init.signal!.addEventListener('abort', () => reject(Error()));
       }),
     }));
-    const result = assert.rejects(reader.explain(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
+    const result = assert.rejects(reader.teach(teachingSession, explain, lifetime), { kind: 'unconfirmed' });
     await started;
     if (end === 'timeout') t.mock.timers.tick(35_000);
     else if (end === 'dispose') connection.abort();
@@ -413,7 +413,7 @@ for (const end of ['timeout', 'dispose', 'validation deadline']) {
 test('returned question and recommendation IDs observe their respective catalog boundaries', async t => {
   let extra: Record<string, unknown> = {};
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ...delivery, ...extra }));
-  const request = () => client.explain(teachingSession, explain, lifetime);
+  const request = () => client.teach(teachingSession, explain, lifetime);
   const question = (questionId: unknown) => ({ followUp: { questionId, prompt: 'What do you observe?' } });
   const prefix = 'demo:question:';
   for (const size of [120, 121, 160 - prefix.length]) {
@@ -514,3 +514,25 @@ for (const reason of ['timeout','dispose','validation']) {
     assert.equal(send.mock.callCount(), 1);
   });
 }
+
+test('hint levels and omitted default use exact canonical teaching JSON; bad shapes never dispatch', async t => {
+  const bodies: unknown[] = [];
+  const response = { ...delivery, intent: 'hint', hint: { level: 1, text: 'Look again.' } };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/education/v1/sessions/' + teachingSession.sessionId + '/teaching');
+    assert.equal(new Headers(init.headers).get('x-myra-student-launch'), 'test-only');
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json(response);
+  });
+  const hint = { conceptId: explain.conceptId, intent: 'hint' } as const;
+  for (const level of [undefined, 1, 2, 3] as const) {
+    const input = level === undefined ? hint : { ...hint, hintLevel: level };
+    assert.deepEqual(await client.teach(teachingSession, input, lifetime), response);
+    assert.deepEqual(bodies.at(-1), input);
+  }
+  for (const change of [{ hintLevel: 0 }, { hintLevel: 4 }, { hintLevel: '1' }, { hintLevel: null },
+    { intent: 'explain', hintLevel: 1 }, { conceptId: 'x'.repeat(8193) }, { clientRequestId: 'extra' }]) {
+    await assert.rejects(client.teach(teachingSession, { ...hint, ...change } as typeof hint, lifetime), { kind: 'local' });
+  }
+  assert.equal(bodies.length, 4);
+});

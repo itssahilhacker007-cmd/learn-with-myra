@@ -100,8 +100,13 @@ function rejectedBeforeCreation(status: number, value: unknown) {
     || (status === 503 && code === 'CONTENT_UNAVAILABLE');
 }
 
+export type TeachingInput = Pick<RequestTeachingRequest, 'conceptId'> & (
+  | { intent: 'explain'; hintLevel?: never }
+  | { intent: 'hint'; hintLevel?: RequestTeachingRequest['hintLevel'] }
+);
+
 export class TeachingError extends Error {
-  constructor(readonly kind: 'local' | 'rejected' | 'inactive' | 'withheld' | 'unconfirmed') {
+  constructor(readonly kind: 'local' | 'rejected' | 'inactive' | 'withheld' | 'unconfirmed', readonly contentUnavailable = false) {
     super(kind);
   }
 }
@@ -267,6 +272,10 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
       if (signal.aborted || performance.now() >= expires) throw new TeachingError('unconfirmed');
       if (accepted) return accepted;
       if (operation === 'messages') throw messageFailure(response.status, value);
+      if (response.status === 503 && record(value) && record(value.error)
+        && value.error.code === 'CONTENT_UNAVAILABLE' && text(value.error.message, 500)) {
+        throw new TeachingError('unconfirmed', true);
+      }
       throw teachingFailure(response.status, value);
     } catch (error) {
       if (operation === 'messages') {
@@ -284,12 +293,15 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
-    async explain(session: StartSessionResponse, input: RequestTeachingRequest, caller: AbortSignal): Promise<RequestTeachingResponse> {
+    async teach(session: StartSessionResponse, input: TeachingInput, caller: AbortSignal): Promise<RequestTeachingResponse> {
       if (caller.aborted || lifetime.aborted || !record(session) || session.state !== 'active'
         || !issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || !language(session.requestedLanguage)
-        || !record(input) || !keysWithin(input, ['conceptId', 'intent']) || input.intent !== 'explain'
+        || !record(input) || !keysWithin(input, input.intent === 'hint' ? ['conceptId', 'intent', 'hintLevel'] : ['conceptId', 'intent'])
+        || (input.intent !== 'explain' && input.intent !== 'hint')
+        || (input.hintLevel !== undefined && ![1, 2, 3].includes(input.hintLevel))
         || !id(input.conceptId, 'concept')) throw new TeachingError('local');
-      const body = JSON.stringify({ conceptId: input.conceptId, intent: 'explain' });
+      const body = JSON.stringify({ conceptId: input.conceptId, intent: input.intent, hintLevel: input.hintLevel });
+      if (new TextEncoder().encode(body).length > 8192) throw new TeachingError('local');
       return postTeaching('teaching', session, body, caller);
     },
     async message(session: StartSessionResponse, input: PostMessageRequest, caller: AbortSignal, recovery?: MessageRecoveryClock): Promise<PostMessageResponse> {

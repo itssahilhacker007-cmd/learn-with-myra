@@ -31,6 +31,7 @@ test('both operations claim the same session before dispatch, across subscriber 
     calls.push(url); return new Promise(resolve => { finish = resolve; });
   });
   const explain = owner.start(concept.conceptId);
+  await owner.start(concept.conceptId, 1);
   await owner.conversation!.send('Question?');
   assert.equal(calls.length, 1);
   finish(Response.json(response));
@@ -42,6 +43,7 @@ test('both operations claim the same session before dispatch, across subscriber 
   leave();
   await owner.conversation!.send(draft);
   await owner.start(second.conceptId);
+  await owner.start(second.conceptId, 2);
   assert.equal(calls.length, 2);
   finish(Response.json(response));
   await pending;
@@ -56,7 +58,7 @@ test('both operations claim the same session before dispatch, across subscriber 
   assert.ok(!('response' in fresh));
   owner.dispose();
   finish(Response.json(response)); await next;
-  await owner.start(concept.conceptId); await owner.conversation!.send('another'); await owner.conversation!.retry();
+  await owner.start(concept.conceptId, 1); await owner.start(concept.conceptId); await owner.conversation!.send('another'); await owner.conversation!.retry();
   assert.equal(owner.snapshot().status, 'unavailable');
   assert.equal(calls.length, 3);
 });
@@ -78,6 +80,7 @@ for (const result of ['success','withheld','conflict','inactive','rejected']) {
     assert.ok(lost.status === 'message' && lost.outcome === 'lost');
     await owner.conversation!.send('edited');
     await owner.start(concept.conceptId);
+    await owner.start(concept.conceptId, 1);
     assert.equal(bodies.length, 1);
     await owner.conversation!.retry();
     const retried = owner.snapshot();
@@ -86,7 +89,7 @@ for (const result of ['success','withheld','conflict','inactive','rejected']) {
     assert.equal(retried.outcome, result === 'success' ? 'delivered' : result === 'rejected' ? 'unconfirmed' : result);
     if (result !== 'success') {
       assert.ok(!('response' in retried));
-      await owner.start(concept.conceptId); await owner.conversation!.send('new'); await owner.conversation!.retry();
+      await owner.start(concept.conceptId, 1); await owner.start(concept.conceptId); await owner.conversation!.send('new'); await owner.conversation!.retry();
     }
     assert.equal(bodies.length, 2);
     assert.equal(bodies[0], bodies[1]);
@@ -102,6 +105,7 @@ test('expiry is checked at activation even when the retry UI timer has not run',
   await owner.conversation!.send('why');
   now = 55_001;
   await owner.conversation!.retry(); await owner.start(concept.conceptId);
+  await owner.start(concept.conceptId, 1);
   const state = owner.snapshot();
   assert.ok(state.status === 'message' && state.outcome === 'expired');
   assert.equal(send.mock.callCount(), 1);
@@ -114,6 +118,7 @@ for (const reason of ['unconfirmed','inactive','withheld']) {
       : errorResponse(409, reason === 'inactive' ? 'SESSION_NOT_ACTIVE' : 'BUSY'));
     const owner = reader();
     await owner.start(concept.conceptId);
+    await owner.start(concept.conceptId, 1);
     await owner.conversation!.send('Question?'); await owner.conversation!.retry();
     assert.equal(owner.snapshot().status, reason);
     assert.equal(send.mock.callCount(), 1);
@@ -141,7 +146,7 @@ for (const elapsed of [34_999, 35_000, 35_001]) {
     assert.ok(state.status === 'message');
     assert.equal(state.outcome, elapsed < 35_000 ? 'lost' : 'unconfirmed');
     if (elapsed >= 35_000) {
-      await owner.conversation!.retry(); await owner.conversation!.send('Another?'); await owner.start(concept.conceptId);
+      await owner.conversation!.retry(); await owner.start(concept.conceptId, 1); await owner.conversation!.send('Another?'); await owner.start(concept.conceptId);
     }
     assert.equal(transport.mock.callCount(), 1);
   });

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SessionState } from './sessionState';
 
-import type { PostMessageResponse } from '../../../shared/education/contracts.v1';
+import type { PostMessageResponse, RequestTeachingRequest } from '../../../shared/education/contracts.v1';
 import { validMessageText } from '../api/educationClient';
 import type { ConversationState } from './conversationState';
 import { canStartOperation, type createTeachingOwner, type TeachingState } from './teachingState';
@@ -17,12 +17,13 @@ function Delivered({ response, heading }: { response: PostMessageResponse; headi
   const lang = response.responseLanguage === 'mixed' ? 'mul' : response.responseLanguage;
   return <article className="teaching-result">
     <h3>{heading}</h3>
-    <p role="status">{{ ready: 'Explanation ready', uncertain: 'Teaching guidance is uncertain',
+    <p role="status">{{ ready: 'Teaching guidance ready', uncertain: 'Teaching guidance is uncertain',
       content_unavailable: 'Teaching content unavailable' }[response.state]}</p>
+    <p>Response type · {response.intent}</p>
     <p>{provenance[response.explanationReview]}</p>
     <p>{languages[response.responseLanguage]}{response.languageFallback && ' · Language fallback'}</p>
-    <p lang={lang}>{response.explanation}</p>
-    {response.hint && <p lang={lang}>Hint {response.hint.level} · {response.hint.text}</p>}
+    {response.explanation !== response.hint?.text && <p lang={lang}>{response.explanation}</p>}
+    {response.hint && <p className="returned-hint" lang={lang}>Hint {response.hint.level} · {response.hint.text}</p>}
     {response.followUp && <p lang={lang}>{response.followUp.prompt}</p>}
   </article>;
 }
@@ -45,19 +46,24 @@ export function ExchangeView({ state, retry }: { state: ConversationState; retry
 }
 
 export function TeachingResult({ state }: { state: TeachingState }) {
+  const request = 'attempt' in state && state.attempt.request;
+  const hint = request && request.intent === 'hint';
+  const origin = 'attempt' in state ? state.attempt.concept.label : '';
+  const requested = hint ? 'Requested hint level ' + request.hintLevel + ' for ' + origin + '.' : '';
   if (state.status === 'delivered') {
     const { response, attempt } = state;
-    return <Delivered response={response} heading={'Previously delivered for ' + attempt.concept.label}/>;
+    return <>{hint && <p>{requested}</p>}<Delivered response={response} heading={'Previously delivered for ' + attempt.concept.label}/>
+      {hint && !response.hint && <p>No hint was supplied in this response.</p>}</>;
   }
-  if (state.status === 'pending') return <p role="status">MYRA is preparing the explanation for {state.attempt.concept.label}.</p>;
+  if (state.status === 'pending') return <p role="status">{hint ? requested + ' Waiting for a response…' : 'MYRA is preparing the explanation for ' + origin + '.'}</p>;
   if (state.status === 'idle') return null;
   const messages = {
     unavailable: 'Teaching connection unavailable.', local: 'The teaching request could not be sent.',
     rejected: 'The backend declined the teaching request.', inactive: 'Teaching cannot continue in this inactive session.',
-    withheld: 'The backend withheld this explanation. Further teaching requests are paused for this session.',
+    withheld: 'The backend withheld this teaching request. Further teaching requests are paused for this session.',
     unconfirmed: 'Teaching delivery could not be confirmed. Another request cannot be sent in this session.',
   };
-  return <p role="alert">{messages[state.status]}</p>;
+  return <p role="alert">{hint && requested + ' '}{'contentUnavailable' in state && state.contentUnavailable && 'Teaching content is unavailable. '}{messages[state.status]}</p>;
 }
 
 export function Classroom({ state, teacher, back, teaching }: {
@@ -70,19 +76,27 @@ export function Classroom({ state, teacher, back, teaching }: {
   const [draft, setDraft] = useState('');
   const available = canStartOperation(result);
   const [choice, setChoice] = useState('');
+  const [level, setLevel] = useState<NonNullable<RequestTeachingRequest['hintLevel']>>(1);
   const selected = detail.concepts.find(c => c.topicId === state.session.topicId && c.conceptId === choice);
   return <section className="classroom">
     <button className="secondary" type="button" onClick={back}>Back to topic</button>
     <p>{page.subject.label} / {page.chapter.label}</p>
     <h1 ref={heading} tabIndex={-1}>{detail.title}</h1>
     <p role="status">Classroom session established.</p>
-    <div className="classroom-panels">{teacher}<section><h2>Concept explanation</h2>
+    <div className="classroom-panels">{teacher}<section><h2>Concept guidance</h2>
       {detail.concepts.length ? <div className="teaching-controls">
         <label>Choose a concept<select value={choice} disabled={!available} onChange={e => setChoice(e.target.value)}>
           <option value="">Select a concept</option>
           {detail.concepts.map(c => <option key={c.conceptId} value={c.conceptId}>{c.label}</option>)}</select></label>
         <button type="button" className="primary" disabled={!selected || !available}
           onClick={() => selected && teaching?.start(selected.conceptId)}>Explain this concept</button>
+        <label>Requested hint level<select value={level} disabled={!available || !selected}
+          onChange={e => {
+            const value = Number(e.target.value);
+            if (value === 1 || value === 2 || value === 3) setLevel(value);
+          }}>{[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+        <button type="button" className="secondary" disabled={!selected || !available}
+          onClick={() => selected && teaching?.start(selected.conceptId, level)}>Get a hint</button>
       </div> : <p>No concepts are listed for explanation.</p>}
       {result.status !== 'message' && <TeachingResult state={result}/>}
 
@@ -105,7 +119,7 @@ export function Classroom({ state, teacher, back, teaching }: {
       <li key={o.objectiveId}>{o.description}</li>)}</ul></section>}
     {!!detail.concepts.length && <section><h2>Concepts</h2><ul>{detail.concepts.map(c =>
       <li key={c.conceptId}>{c.label}</li>)}</ul></section>}
-    <section><h2>Learning tools</h2><div className="classroom-tools">{['Hint','Practice','Activities'].map(tool =>
+    <section><h2>Learning tools</h2><div className="classroom-tools">{['Practice','Activities'].map(tool =>
       <button key={tool} disabled type="button" className="secondary">{tool}</button>)}</div></section>
   </section>;
 }

@@ -1,5 +1,5 @@
 import type { Concept, RequestTeachingResponse, SessionId, TopicId } from '../../../shared/education/contracts.v1';
-import { type EducationClient, TeachingError } from '../api/educationClient';
+import { type EducationClient, type TeachingInput, TeachingError } from '../api/educationClient';
 import type { SessionState } from './sessionState';
 
 import { conversationActions, type ConversationState } from './conversationState';
@@ -9,10 +9,11 @@ interface Attempt {
   sessionId: SessionId;
   topicId: TopicId;
   concept: Concept;
+  request: Readonly<TeachingInput>;
 }
 export type TeachingState =
   | { status: 'idle' | 'unavailable' }
-  | { status: 'pending' | TeachingError['kind']; attempt: Attempt }
+  | { status: 'pending' | TeachingError['kind']; attempt: Attempt; contentUnavailable?: boolean }
   | { status: 'delivered'; attempt: Attempt; response: RequestTeachingResponse };
 
 export function canExplain(status: TeachingState['status']) {
@@ -25,7 +26,7 @@ export function canStartOperation(state: ClassroomOperation) {
   return state.status === 'message' ? ['local', 'rejected', 'delivered'].includes(state.outcome) : canExplain(state.status);
 }
 
-export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'explain'> & Partial<Pick<EducationClient, 'message'>>) {
+export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'teach'> & Partial<Pick<EducationClient, 'message'>>) {
   const lifetime = new AbortController();
   const listeners = new Set<() => void>();
   let state: ClassroomOperation = { status: 'idle' };
@@ -50,18 +51,23 @@ export function createTeachingOwner(classroom: Established, client: Pick<Educati
       lifetime.abort();
       publish({ status: 'unavailable' });
     },
-    async start(conceptId: string) {
+    async start(conceptId: string, hintLevel?: TeachingInput['hintLevel']) {
       if (!canStartOperation(state)) return;
       const { session, context } = classroom;
       const concept = context.detail.concepts.find(item => item.conceptId === conceptId && item.topicId === session.topicId);
       if (!concept || session.topicId !== context.detail.topicId) return;
-      const attempt = { sessionId: session.sessionId, topicId: session.topicId, concept };
+      const request: TeachingInput = hintLevel === undefined
+        ? { conceptId: concept.conceptId, intent: 'explain' }
+        : { conceptId: concept.conceptId, intent: 'hint', hintLevel };
+      const attempt = Object.freeze({ sessionId: session.sessionId, topicId: session.topicId, concept, request: Object.freeze(request) });
       publish({ status: 'pending', attempt });
       try {
-        const response = await client.explain(session, { conceptId: concept.conceptId, intent: 'explain' }, lifetime.signal);
+        if (!current(attempt)) return;
+        const response = await client.teach(session, attempt.request, lifetime.signal);
         if (current(attempt)) publish({ status: 'delivered', attempt, response });
       } catch (error) {
-        if (current(attempt)) publish({ status: error instanceof TeachingError ? error.kind : 'unconfirmed', attempt });
+        if (current(attempt)) publish({ status: error instanceof TeachingError ? error.kind : 'unconfirmed', attempt,
+          ...(error instanceof TeachingError && error.contentUnavailable && { contentUnavailable: true }) });
       }
     },
   };
