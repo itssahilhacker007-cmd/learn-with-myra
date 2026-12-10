@@ -119,3 +119,87 @@ for (const reason of ['unconfirmed','inactive','withheld']) {
     assert.equal(send.mock.callCount(), 1);
   });
 }
+
+for (const elapsed of [34_999, 35_000, 35_001]) {
+  test('HTTP 200 body loss before the timer callback at ' + elapsed + ' ms', async t => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    let interrupt!: (error: Error) => void;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const transport = t.mock.method(globalThis, 'fetch', async () => ({
+      status: 200, json: () => new Promise((_, reject) => { interrupt = reject; started(); }),
+    }));
+    const owner = reader();
+    t.after(() => owner.dispose());
+    const send = owner.conversation!.send('Why?');
+    await reading;
+    now = elapsed;
+    interrupt(new TypeError('Interrupted body'));
+    await send;
+    const state = owner.snapshot();
+    assert.ok(state.status === 'message');
+    assert.equal(state.outcome, elapsed < 35_000 ? 'lost' : 'unconfirmed');
+    if (elapsed >= 35_000) {
+      await owner.conversation!.retry(); await owner.conversation!.send('Another?'); await owner.start(concept.conceptId);
+    }
+    assert.equal(transport.mock.callCount(), 1);
+  });
+}
+
+for (const scenario of ['allowed', 'exact activation', 'monotonic', 'wall', 'dispose', 'client preparation']) {
+  test('recovery dispatch after synchronous notification: ' + scenario, async t => {
+    let mono = 0;
+    let wall = 0;
+    t.mock.method(performance, 'now', () => mono);
+    t.mock.method(Date, 'now', () => wall);
+    const calls: { url: string; body: string }[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      calls.push({ url, body: String(init.body) });
+      if (calls.length === 1) throw new TypeError('Lost');
+      return Response.json(response);
+    });
+    const owner = reader();
+    t.after(() => owner.dispose());
+    await owner.conversation!.send('  Why? का?  ');
+    const original = owner.snapshot();
+    assert.ok(original.status === 'message' && original.outcome === 'lost');
+    assert.ok(Object.isFrozen(original.exchange.request));
+    mono = scenario === 'exact activation' ? 55_000 : 54_999;
+    const unsubscribe = owner.subscribe(() => {
+      const state = owner.snapshot();
+      if (state.status !== 'message' || state.outcome !== 'pending') return;
+      void owner.conversation!.retry();
+      void owner.conversation!.send('Replacement');
+      void owner.start(concept.conceptId);
+      if (scenario === 'monotonic') mono = 55_001;
+      if (scenario === 'wall') wall = 55_000;
+      if (scenario === 'dispose') owner.dispose();
+      if (scenario === 'client preparation') {
+        const encode = TextEncoder.prototype.encode;
+        t.mock.method(TextEncoder.prototype, 'encode', function(this: TextEncoder, input: string) {
+          mono = 55_000;
+          return encode.call(this, input);
+        });
+      }
+    });
+    await owner.conversation!.retry();
+    unsubscribe();
+    const after = owner.snapshot();
+    if (scenario === 'allowed') {
+      assert.ok(after.status === 'message' && after.outcome === 'delivered');
+      assert.deepEqual(calls, [calls[0], calls[0]]);
+    } else {
+      assert.equal(calls.length, 1);
+      if (scenario === 'dispose') assert.equal(after.status, 'unavailable');
+      else {
+        assert.ok(after.status === 'message');
+        assert.equal(after.exchange, original.exchange);
+        assert.equal(after.outcome, 'expired');
+        assert.ok(!('response' in after));
+      }
+      await owner.conversation!.retry(); await owner.conversation!.send('Different'); await owner.start(concept.conceptId);
+      assert.equal(calls.length, 1);
+    }
+  });
+}

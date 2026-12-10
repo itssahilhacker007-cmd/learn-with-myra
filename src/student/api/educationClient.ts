@@ -165,8 +165,18 @@ export function validMessageText(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 2000 && value.trim().length > 0;
 }
 
+interface MessageRecoveryClock {
+  readonly started: number;
+  readonly wallStart: number;
+}
+
+export function remainingMessageRecovery(clock: MessageRecoveryClock) {
+  // Keep a margin before the server's 60-second key expiry, anchored to the original send.
+  return 55_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
+}
+
 export class MessageError extends Error {
-  constructor(readonly kind: TeachingError['kind'] | 'lost' | 'conflict') { super(kind); }
+  constructor(readonly kind: TeachingError['kind'] | 'lost' | 'conflict' | 'expired') { super(kind); }
 }
 
 function messageFailure(status: number, body: unknown) {
@@ -236,13 +246,17 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
   }
 
   async function postTeaching(operation: 'teaching' | 'messages', session: StartSessionResponse,
-    body: string, caller: AbortSignal): Promise<RequestTeachingResponse> {
+    body: string, caller: AbortSignal, recovery?: MessageRecoveryClock): Promise<RequestTeachingResponse> {
     const deadline = new AbortController();
     const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
     let receivedStatus: number | undefined;
     const expires = performance.now() + 35_000;
     const timer = setTimeout(() => deadline.abort(), 35_000);
     try {
+      if (recovery) {
+        if (signal.aborted) throw new MessageError('unconfirmed');
+        if (remainingMessageRecovery(recovery) <= 0) throw new MessageError('expired');
+      }
       const response = await fetch('/api/education/v1/sessions/' + session.sessionId + '/' + operation, {
         method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
         headers: { 'Content-Type': 'application/json', 'x-myra-student-launch': capability }, body,
@@ -258,7 +272,8 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
       if (operation === 'messages') {
         if (error instanceof MessageError) throw error;
         // Only a lost transport is eligible for explicit identical recovery.
-        const lost = error instanceof TypeError && !signal.aborted && (receivedStatus === undefined || receivedStatus === 200);
+        const lost = error instanceof TypeError && !signal.aborted && performance.now() < expires
+          && (receivedStatus === undefined || receivedStatus === 200);
         throw new MessageError(lost ? 'lost' : 'unconfirmed');
       }
       throw error instanceof TeachingError ? error : new TeachingError('unconfirmed');
@@ -277,7 +292,7 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
       const body = JSON.stringify({ conceptId: input.conceptId, intent: 'explain' });
       return postTeaching('teaching', session, body, caller);
     },
-    async message(session: StartSessionResponse, input: PostMessageRequest, caller: AbortSignal): Promise<PostMessageResponse> {
+    async message(session: StartSessionResponse, input: PostMessageRequest, caller: AbortSignal, recovery?: MessageRecoveryClock): Promise<PostMessageResponse> {
       if (caller.aborted || lifetime.aborted || !record(session) || session.state !== 'active'
         || !issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || !language(session.requestedLanguage)
         || !record(input) || !keysWithin(input, ['message', 'clientRequestId'])
@@ -286,7 +301,7 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
         || !validMessageText(input.message)) throw new MessageError('local');
       const body = JSON.stringify({ message: input.message, clientRequestId: input.clientRequestId });
       if (new TextEncoder().encode(body).length > 8192) throw new MessageError('local');
-      return postTeaching('messages', session, body, caller);
+      return postTeaching('messages', session, body, caller, recovery);
     },
     async createSession(input: StartSessionRequest, caller: AbortSignal): Promise<StartSessionResponse> {
       if (caller.aborted || lifetime.aborted || !record(input) || !id(input.topicId, 'topic')
