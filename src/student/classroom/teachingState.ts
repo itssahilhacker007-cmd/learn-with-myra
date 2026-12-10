@@ -2,6 +2,8 @@ import type { Concept, RequestTeachingResponse, SessionId, TopicId } from '../..
 import { type EducationClient, TeachingError } from '../api/educationClient';
 import type { SessionState } from './sessionState';
 
+import { conversationActions, type ConversationState } from './conversationState';
+
 export type Established = Extract<SessionState, { status: 'established' }>;
 interface Attempt {
   sessionId: SessionId;
@@ -17,18 +19,27 @@ export function canExplain(status: TeachingState['status']) {
   return ['idle', 'delivered', 'local', 'rejected'].includes(status);
 }
 
-export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'explain'>) {
+export type ClassroomOperation = TeachingState | ConversationState;
+
+export function canStartOperation(state: ClassroomOperation) {
+  return state.status === 'message' ? ['local', 'rejected', 'delivered'].includes(state.outcome) : canExplain(state.status);
+}
+
+export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'explain'> & Partial<Pick<EducationClient, 'message'>>) {
   const lifetime = new AbortController();
   const listeners = new Set<() => void>();
-  let state: TeachingState = { status: 'idle' };
-  function publish(next: TeachingState) {
+  let state: ClassroomOperation = { status: 'idle' };
+  function publish(next: ClassroomOperation) {
     state = next;
     for (const listener of listeners) listener();
   }
   function current(attempt: Attempt) {
     return !lifetime.signal.aborted && state.status === 'pending' && state.attempt === attempt;
   }
+  const conversation = client.message && conversationActions(classroom.session, { message: client.message }, lifetime.signal,
+    () => canStartOperation(state), () => state.status === 'message' ? state : undefined, publish);
   return {
+    conversation,
     classroom,
     snapshot: () => state,
     subscribe(listener: () => void) {
@@ -40,7 +51,7 @@ export function createTeachingOwner(classroom: Established, client: Pick<Educati
       publish({ status: 'unavailable' });
     },
     async start(conceptId: string) {
-      if (!canExplain(state.status)) return;
+      if (!canStartOperation(state)) return;
       const { session, context } = classroom;
       const concept = context.detail.concepts.find(item => item.conceptId === conceptId && item.topicId === session.topicId);
       if (!concept || session.topicId !== context.detail.topicId) return;

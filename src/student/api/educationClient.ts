@@ -1,6 +1,6 @@
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
   GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse,
-  RequestTeachingRequest, RequestTeachingResponse } from '../../../shared/education/contracts.v1';
+  RequestTeachingRequest, RequestTeachingResponse, PostMessageRequest, PostMessageResponse } from '../../../shared/education/contracts.v1';
 
 export const readMessages = {
   access: 'Access was denied. Reopen the student application.',
@@ -161,6 +161,30 @@ function teachingFailure(status: number, body: unknown): TeachingError {
   return new TeachingError('unconfirmed');
 }
 
+export function validMessageText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 2000 && value.trim().length > 0;
+}
+
+interface MessageRecoveryClock {
+  readonly started: number;
+  readonly wallStart: number;
+}
+
+export function remainingMessageRecovery(clock: MessageRecoveryClock) {
+  // Keep a margin before the server's 60-second key expiry, anchored to the original send.
+  return 55_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
+}
+
+export class MessageError extends Error {
+  constructor(readonly kind: TeachingError['kind'] | 'lost' | 'conflict' | 'expired') { super(kind); }
+}
+
+function messageFailure(status: number, body: unknown) {
+  if (status === 409 && record(body) && record(body.error) && text(body.error.message, 500)
+    && body.error.code === 'IDEMPOTENCY_CONFLICT') return new MessageError('conflict');
+  return new MessageError(teachingFailure(status, body).kind);
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -221,6 +245,43 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
     }
   }
 
+  async function postTeaching(operation: 'teaching' | 'messages', session: StartSessionResponse,
+    body: string, caller: AbortSignal, recovery?: MessageRecoveryClock): Promise<RequestTeachingResponse> {
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+    let receivedStatus: number | undefined;
+    const expires = performance.now() + 35_000;
+    const timer = setTimeout(() => deadline.abort(), 35_000);
+    try {
+      if (recovery) {
+        if (signal.aborted) throw new MessageError('unconfirmed');
+        if (remainingMessageRecovery(recovery) <= 0) throw new MessageError('expired');
+      }
+      const response = await fetch('/api/education/v1/sessions/' + session.sessionId + '/' + operation, {
+        method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', 'x-myra-student-launch': capability }, body,
+      });
+      receivedStatus = response.status;
+      const value: unknown = await response.json();
+      const accepted = response.status === 200 && teachingResponse(value, session) ? value : undefined;
+      if (signal.aborted || performance.now() >= expires) throw new TeachingError('unconfirmed');
+      if (accepted) return accepted;
+      if (operation === 'messages') throw messageFailure(response.status, value);
+      throw teachingFailure(response.status, value);
+    } catch (error) {
+      if (operation === 'messages') {
+        if (error instanceof MessageError) throw error;
+        // Only a lost transport is eligible for explicit identical recovery.
+        const lost = error instanceof TypeError && !signal.aborted && performance.now() < expires
+          && (receivedStatus === undefined || receivedStatus === 200);
+        throw new MessageError(lost ? 'lost' : 'unconfirmed');
+      }
+      throw error instanceof TeachingError ? error : new TeachingError('unconfirmed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
     async explain(session: StartSessionResponse, input: RequestTeachingRequest, caller: AbortSignal): Promise<RequestTeachingResponse> {
@@ -229,25 +290,18 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
         || !record(input) || !keysWithin(input, ['conceptId', 'intent']) || input.intent !== 'explain'
         || !id(input.conceptId, 'concept')) throw new TeachingError('local');
       const body = JSON.stringify({ conceptId: input.conceptId, intent: 'explain' });
-      const deadline = new AbortController();
-      const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
-      const expires = performance.now() + 35_000;
-      const timer = setTimeout(() => deadline.abort(), 35_000);
-      try {
-        const response = await fetch('/api/education/v1/sessions/' + session.sessionId + '/teaching', {
-          method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
-          headers: { 'Content-Type': 'application/json', 'x-myra-student-launch': capability }, body,
-        });
-        const value: unknown = await response.json();
-        const accepted = response.status === 200 && teachingResponse(value, session) ? value : undefined;
-        if (signal.aborted || performance.now() >= expires) throw new TeachingError('unconfirmed');
-        if (accepted) return accepted;
-        throw teachingFailure(response.status, value);
-      } catch (error) {
-        throw error instanceof TeachingError ? error : new TeachingError('unconfirmed');
-      } finally {
-        clearTimeout(timer);
-      }
+      return postTeaching('teaching', session, body, caller);
+    },
+    async message(session: StartSessionResponse, input: PostMessageRequest, caller: AbortSignal, recovery?: MessageRecoveryClock): Promise<PostMessageResponse> {
+      if (caller.aborted || lifetime.aborted || !record(session) || session.state !== 'active'
+        || !issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || !language(session.requestedLanguage)
+        || !record(input) || !keysWithin(input, ['message', 'clientRequestId'])
+        || typeof input.clientRequestId !== 'string' || input.clientRequestId.length !== 36
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.clientRequestId)
+        || !validMessageText(input.message)) throw new MessageError('local');
+      const body = JSON.stringify({ message: input.message, clientRequestId: input.clientRequestId });
+      if (new TextEncoder().encode(body).length > 8192) throw new MessageError('local');
+      return postTeaching('messages', session, body, caller, recovery);
     },
     async createSession(input: StartSessionRequest, caller: AbortSignal): Promise<StartSessionResponse> {
       if (caller.aborted || lifetime.aborted || !record(input) || !id(input.topicId, 'topic')

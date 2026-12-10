@@ -2,7 +2,7 @@ import React from 'react';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Classroom, TeachingResult } from '../../src/student/classroom/Classroom';
+import { Classroom, ExchangeView, TeachingResult } from '../../src/student/classroom/Classroom';
 import { SessionAction } from '../../src/student/catalog/CatalogExplorer';
 import type { ClassroomContext, SessionState } from '../../src/student/classroom/sessionState';
 import { selectDestination } from '../../src/student/navigation';
@@ -22,12 +22,14 @@ test('classroom route requires establishment and static presentation uses public
     state={{ status: 'established', context, session: { topicId: topic.topicId, requestedLanguage: 'en',
       sessionId: 'session:00000000-0000-4000-8000-000000000001', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' } }}/>);
   for (const label of ['Subject A', 'Chapter A', 'Topic B', 'Comparison', 'Back to topic', 'Synthetic teacher placeholder',
-    'Classroom session established', 'Student messages are not yet available']) assert.ok(html.includes(label));
+    'Classroom session established', 'Your question or doubt']) assert.ok(html.includes(label));
   for (const tool of ['Hint', 'Practice', 'Activities']) assert.match(html, new RegExp('disabled=""[^>]*>'+tool+'</button>'));
   assert.match(html, /Choose a concept<select/);
   assert.match(html, /disabled="">Explain this concept/);
   assert.match(html, /<h1/);
-  assert.doesNotMatch(html, /session:|textarea|<input|points earned|\d+%/);
+  assert.match(html, /<textarea[^>]*maxLength="2000"/i);
+  assert.match(html, /disabled="">Send message/);
+  assert.doesNotMatch(html, /session:|<input|points earned|\d+%/);
 });
 
 test('static topic action separates pending and uncertain outcomes without a submit control', () => {
@@ -57,4 +59,22 @@ test('teaching presentation renders public fallback text safely and distinguishe
     assert.ok(output.includes(status === 'pending' ? 'role="status"' : 'role="alert"'));
     assert.doesNotMatch(output, /<button|Public hint/);
   }
+});
+
+test('one exchange shows the original message, exact recovery control and validated public reply', () => {
+  const session = { sessionId: 'session:private', state: 'active', topicId: topic.topicId, requestedLanguage: 'en', startedAt: '' } as const;
+  const exchange = { session, request: { message: '<question>', clientRequestId: 'private' }, started: 0, wallStart: 0 };
+  for (const outcome of ['pending','lost','withheld','inactive','expired'] as const) {
+    const html = renderToStaticMarkup(<ExchangeView state={{ status: 'message', outcome, exchange }} retry={noop}/>);
+    assert.equal(html.split('&lt;question&gt;').length, 2);
+    assert.equal(html.includes('Retry exact message'), outcome === 'lost');
+    assert.equal(html.includes('role="status"'), outcome === 'pending');
+    assert.doesNotMatch(html, /teaching-result|private/);
+  }
+  const html = renderToStaticMarkup(<ExchangeView state={{ status: 'message', outcome: 'delivered', exchange,
+    response: { schemaVersion: 1, sessionId: session.sessionId, turnId: 'turn:private', topicId: topic.topicId, requestedLanguage: 'en',
+      responseLanguage: 'mr', languageFallback: true, intent: 'redirect', state: 'uncertain', explanation: '<reply>',
+      explanationReview: 'system_fallback', verifiedRefs: [] } }} retry={noop}/>);
+  for (const part of ['Message delivered.', 'System-provided fallback guidance','Language fallback','&lt;reply&gt;','lang="mr"']) assert.ok(html.includes(part));
+  assert.doesNotMatch(html, /private|Retry exact message/);
 });
