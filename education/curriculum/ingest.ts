@@ -4,9 +4,12 @@ import { CURRICULUM_LIMITS, type CurriculumPackage, type CurriculumSnapshot,
 import { CurriculumValidationError, validateCurriculumPackage } from './validate';
 
 import { CurriculumIndex } from './index';
-import { validateAuthorities, type CatalogFactory } from '../instruction/catalogs';
+import { validateCatalogBinding, type AdmittedCatalogs, type CatalogFactory } from '../instruction/catalogs';
 
 const issuedSnapshots = new WeakSet<object>();
+const bindings = new WeakMap<CurriculumSnapshot, AdmittedCatalogs>();
+export function admittedCatalogs(snapshot: CurriculumSnapshot) { return bindings.get(snapshot); }
+
 const issuedStages = new WeakSet<object>();
 
 function freezeDeep<T>(value: T): Readonly<T> {
@@ -33,17 +36,20 @@ export function stagePackage(raw: string | Uint8Array): StagedPackage {
 function snapshot(staged: StagedPackage, trust: 'synthetic' | 'verified', publicationId: string, catalogs?: CatalogFactory): CurriculumSnapshot {
   const result = freezeDeep({ package: structuredClone(staged.package) as CurriculumPackage, digest: staged.digest,
     contentVersion: staged.package.contentVersion, trust, publicationId });
-  issuedSnapshots.add(result);
-  try {
-    if (result.package.instruction) {
-      const index = new CurriculumIndex(result);
-      validateAuthorities(index, result.package.instruction, catalogs?.(index) ?? {});
+  if (result.package.instruction) {
+    // Catalog constructors need a curriculum index. Never pass the final snapshot to the factory.
+    const provisional = Object.freeze({ ...result });
+    issuedSnapshots.add(provisional);
+    try {
+      const index = new CurriculumIndex(provisional);
+      const binding = validateCatalogBinding(index, result.package.instruction, catalogs?.(index) ?? {});
+      bindings.set(result, binding);
+    } finally {
+      issuedSnapshots.delete(provisional);
     }
-    return result;
-  } catch (error) {
-    issuedSnapshots.delete(result);
-    throw error;
   }
+  issuedSnapshots.add(result);
+  return result;
 }
 
 export function isIngestedSnapshot(value: CurriculumSnapshot): boolean { return issuedSnapshots.has(value); }

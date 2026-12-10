@@ -8,6 +8,20 @@ The optional `instruction` property has its own literal version 1 within the exi
 
 The internal metadata types are `InstructionScope`, `Relation`, `MaterialPurpose`, `ExposureFamily`, `Material`, `Alignment` and `InstructionV1`. The backend catalog interfaces are `InstructionAuthorities` and `CatalogFactory`. Evidence uses `EvidenceOrigin`, `PlanningSignal` and `ObjectiveEvidence`. Public contracts are unchanged.
 
+## R2 correction history and authority identity
+
+The independent R1 review accepted B01–B09 and B12–B20 and found that B10 and B11 allowed same-digest catalog substitution. A replacement assessment could change localized wording and a replacement asset could change its rendition registry key. The finding concerned internal instructional resolution.
+
+Admission now supplies a provisional curriculum index to the backend catalog factory. All supplied catalogs must belong to that exact index. When assessment and activity catalogs are both present, they must share an assessment authority. Validation reads the catalog implementations' original getters bound to their private definition maps. Only after validation succeeds does ingestion associate the frozen group of read methods with the final snapshot in a private weak map. Indexes built from that snapshot share its binding. The provisional index and separate admissions have no access to that binding.
+
+The three constructors clone their definition inputs. The bound assessment getter reads complete localized and protected definitions. The asset getter reads complete manifests including rights, renditions and fallback associations. The activity getters read the full definition and ordered question identities plus the activity catalog's captured scoring questions. Each getter returns a deep copy. The binding retains no writable factory container, replaceable instance method or public map. These backend methods may return protected definitions and must stay inside the trusted backend. The material projection returns only approved instructional metadata.
+
+This design uses object identity. Even byte-equivalent catalogs constructed elsewhere require their own admission. Catalog fingerprinting would add canonicalization rules for all three definition formats without serving a current requirement. Missing optional authorities leave admitted text usable and the resource unavailable. A fresh backend admission is required to associate a later catalog. The original snapshot retains its original availability.
+
+The current external catalog implementations support synthetic use. Verified publication with supplied external authorities fails closed pending trusted evidence for the external definitions, rights and qualified review. Retaining catalog identity establishes neither educational approval nor installed media availability. A production resource publication workflow remains deferred.
+
+The focused companion regressions construct same-index replacements with changed wording, scoring, asset rendition and rights, and activity order. They mutate original inputs, returned nested definitions and factory output, check the original bound results, and exercise late arrival through the actual material resolver. Two existing snapshot and trusted-registry tests cover the modified ingestion path.
+
 ## Curriculum author handoff for Sanchita
 
 The executable examples are in [the synthetic fixture](../../fixtures/education/instruction.synthetic.ts). IDs below are literal fixture values.

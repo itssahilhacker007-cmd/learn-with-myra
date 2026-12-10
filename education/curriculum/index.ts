@@ -1,4 +1,4 @@
-import { isIngestedSnapshot } from './ingest';
+import { admittedCatalogs, isIngestedSnapshot } from './ingest';
 import type { CurriculumPackage, CurriculumSnapshot, KnowledgeRecord, RetrievalQuery } from './types';
 import { CurriculumValidationError } from './validate';
 
@@ -17,6 +17,7 @@ function add(map: Map<string, KnowledgeRecord[]>, key: string, record: Knowledge
 
 /** Read-only development/production snapshot. Returned records are always copies. */
 export class CurriculumIndex {
+  readonly #catalogs: ReturnType<typeof admittedCatalogs>;
   readonly #pkg: CurriculumPackage;
   readonly #lookup: Record<IndexDimension, Map<string, KnowledgeRecord[]>>;
   readonly #trust: CurriculumSnapshot['trust'];
@@ -26,6 +27,7 @@ export class CurriculumIndex {
   constructor(snapshot: CurriculumSnapshot) {
     if (!isIngestedSnapshot(snapshot)) throw new CurriculumValidationError('index', 'snapshot was not issued by ingestion');
     this.#pkg = structuredClone(snapshot.package) as CurriculumPackage;
+    this.#catalogs = admittedCatalogs(snapshot);
     this.#trust = snapshot.trust;
     this.#digest = snapshot.digest;
     this.#publicationId = snapshot.publicationId;
@@ -56,6 +58,7 @@ export class CurriculumIndex {
   recordsFor(dimension: IndexDimension, key: string): KnowledgeRecord[] {
     return structuredClone(this.#lookup[dimension].get(key) ?? []);
   }
+  instructionalCatalogs() { return this.#catalogs; }
   instruction() { return structuredClone(this.#pkg.instruction); }
   source(sourceId: string): CurriculumPackage['sourceCatalog'][number] | undefined {
     const value = this.#pkg.sourceCatalog.find((item) => item.sourceId === sourceId);

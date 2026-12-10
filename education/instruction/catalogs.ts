@@ -1,6 +1,6 @@
-import type { AssessmentCatalog } from '../assessment/catalog';
-import type { AssetCatalog } from '../assets/catalog';
-import type { EducationalActivityCatalog } from '../activities/catalog';
+import { AssessmentCatalog } from '../assessment/catalog';
+import { AssetCatalog } from '../assets/catalog';
+import { EducationalActivityCatalog } from '../activities/catalog';
 import type { CurriculumIndex } from '../curriculum/index';
 import type { InstructionV1, Material } from './types';
 import type { AssetId, ActivityId } from '../../shared/education/contracts.v1';
@@ -12,11 +12,17 @@ export interface InstructionAuthorities {
 }
 export type CatalogFactory = (index: CurriculumIndex) => InstructionAuthorities;
 
-export function resourceStatus(index: CurriculumIndex, m: Material, authorities: InstructionAuthorities) {
+/** Only read methods bound to the original catalog's private definition maps survive admission. */
+export interface AdmittedCatalogs {
+  readonly assessment?: Readonly<Pick<AssessmentCatalog, 'get'>>;
+  readonly assets?: Readonly<Pick<AssetCatalog, 'get'>>;
+  readonly activities?: Readonly<Pick<EducationalActivityCatalog, 'get' | 'question'>>;
+}
+
+function validateResource(m: Material, authorities: AdmittedCatalogs) {
   if (!m.resource) return 'none';
   if (m.resource.includes(':asset:')) {
     if (!authorities.assets) return 'unavailable';
-    if (authorities.assets.index.digest !== index.digest) throw Error('Incompatible asset catalog');
     const asset = authorities.assets.get(m.resource as AssetId);
     if (asset.status !== 'approved' || !asset.topicIds.includes(m.scope.topicId)
       || !m.scope.conceptId || !asset.conceptIds.includes(m.scope.conceptId)
@@ -24,7 +30,6 @@ export function resourceStatus(index: CurriculumIndex, m: Material, authorities:
       || !['example','alternative_explanation','guided_steps','reinforcement'].includes(m.purpose)) throw Error('Incompatible instructional asset');
   } else {
     if (!authorities.activities) return 'unavailable';
-    if (authorities.activities.index.digest !== index.digest) throw Error('Incompatible activity catalog');
     const activity = authorities.activities.get(m.resource as ActivityId);
     if (activity.topicId !== m.scope.topicId || !activity.game.objectiveIds.includes(m.scope.objectiveId)
       || m.purpose !== 'reinforcement' || !activity.questionIds.every(q =>
@@ -33,10 +38,28 @@ export function resourceStatus(index: CurriculumIndex, m: Material, authorities:
   return 'catalog_validated' as const;
 }
 
-export function validateAuthorities(index: CurriculumIndex, companion: InstructionV1, authorities: InstructionAuthorities) {
+export function validateCatalogBinding(index: CurriculumIndex, companion: InstructionV1,
+  { assessment, assets, activities }: InstructionAuthorities): AdmittedCatalogs {
+  if ([assessment, assets, activities].some(catalog => catalog && catalog.index !== index)) {
+    throw Error('Matching authoritative curriculum index required');
+  }
+  if (index.trust !== 'synthetic' && (assessment || assets || activities)) {
+    throw Error('External catalog publication approval unavailable');
+  }
+  if (assessment && activities && activities.assessment !== assessment) {
+    throw Error('Activity and instructional assessment authorities differ');
+  }
+  const authorities = Object.freeze({
+    assessment: assessment && Object.freeze({ get: AssessmentCatalog.prototype.get.bind(assessment) }),
+    assets: assets && Object.freeze({ get: AssetCatalog.prototype.get.bind(assets) }),
+    activities: activities && Object.freeze({
+      get: EducationalActivityCatalog.prototype.get.bind(activities),
+      question: EducationalActivityCatalog.prototype.question.bind(activities),
+    }),
+  });
   for (const a of companion.alignments) {
     const catalog = authorities.assessment;
-    if (!catalog || catalog.index.digest !== index.digest) throw Error('Matching authoritative assessment catalog required');
+    if (!catalog) throw Error('Matching authoritative assessment catalog required');
     const q = catalog.get(a.questionId);
     if (q.topicId !== a.scope.topicId || q.objectiveId !== a.scope.objectiveId || q.ruleVersion !== a.ruleVersion
       || a.languages.some(l => !q.availableLanguages.includes(l))) throw Error('Incompatible question alignment');
@@ -50,6 +73,14 @@ export function validateAuthorities(index: CurriculumIndex, companion: Instructi
         throw Error('Incompatible misconception mapping');
       }
     }
-    resourceStatus(index,m,authorities);
+    validateResource(m, authorities);
   }
+  return authorities;
+}
+
+export function admittedResourceStatus(index: CurriculumIndex, materialId: Material['id']) {
+  const material = index.instruction()?.materials.find(entry => entry.id === materialId);
+  const binding = index.instructionalCatalogs();
+  if (!material || !binding) throw Error('Instructional association was not admitted');
+  return validateResource(material, binding);
 }

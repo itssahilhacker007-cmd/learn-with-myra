@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AssessmentCatalog } from '../../education/assessment/catalog';
+import { AssetCatalog } from '../../education/assets/catalog';
+import { EducationalActivityCatalog } from '../../education/activities/catalog';
+import { syntheticAssessmentDefinitions } from '../../fixtures/education/assessment.synthetic';
+import { syntheticAssetManifests, syntheticActivityDefinitions } from '../../fixtures/education/extended-api.synthetic';
+import type { InstructionAuthorities } from '../../education/instruction/catalogs';
 import base from '../../fixtures/education/curriculum.v1.synthetic.json';
 import { fictionalAuthorities, fictionalInstructionPackage } from '../../fixtures/education/instruction.synthetic';
 import { loadSyntheticPackage, publishPackage, stagePackage } from '../../education/curriculum/ingest';
@@ -83,8 +89,95 @@ test('resolve one authorized hop and exact localized material with declared reso
     assert.deepEqual([exact.trust,exact.actualLanguage,exact.fallback],['synthetic','mr',false]);
     assert.equal(resolveMaterial(db,owner,index,wide,objective,'demo:instruction:worked',now),null);
     const fallback = resolveMaterial(db,owner,index,wide,objective,'demo:instruction:worked',now,true)!;
-    assert.deepEqual([fallback.actualLanguage,fallback.fallback,fallback.resourceStatus,fallback.resourceId],['en',true,'unavailable',undefined]);
-    const resource = resolveMaterial(db,owner,index,wide,objective,'demo:instruction:worked',now,true,fictionalAuthorities(index))!;
-    assert.deepEqual([resource.resourceId,resource.exposure],['demo:asset:lamp-image',['demo:exposure:facing']]);
-    assert.doesNotMatch(JSON.stringify(resource), /registryKey|protectedAnswer/);
+    assert.deepEqual([fallback.actualLanguage,fallback.fallback],['en',true]);
+    assert.equal(fallback.resourceStatus, 'catalog_validated');
+    assert.deepEqual([fallback.resourceId,fallback.exposure],['demo:asset:lamp-image',['demo:exposure:facing']]);
+    assert.doesNotMatch(JSON.stringify(fallback), /registryKey|protectedAnswer/);
+  }));
+
+test('admission pins complete catalog definitions through same-index replacements and nested mutations', () => {
+  const pkg = fictionalInstructionPackage();
+  const reinforcement = pkg.instruction.materials.find(m => m.purpose === 'reinforcement')!;
+  reinforcement.resource = 'demo:activity:lamp-practice';
+  const offered: InstructionAuthorities = {};
+  const questionId = 'demo:question:lamp-a', assetId = 'demo:asset:lamp-image';
+  const activityId = reinforcement.resource;
+  let changeInputsAndReplace!: () => void;
+  const snapshot = loadSyntheticPackage(JSON.stringify(pkg), provisional => {
+    const questions = syntheticAssessmentDefinitions(provisional);
+    const manifests = syntheticAssetManifests();
+    const assessment = AssessmentCatalog.synthetic(provisional, questions);
+    const definitions = syntheticActivityDefinitions(provisional, assessment);
+    offered.assessment = assessment;
+    offered.assets = new AssetCatalog(provisional, manifests);
+    offered.activities = new EducationalActivityCatalog(provisional, assessment, definitions);
+    changeInputsAndReplace = () => {
+      const q = questions.find(item => item.questionId === questionId)!;
+      q.publicByLanguage.en!.prompt = 'Which part should we observe next?';
+      assert.ok(q.protectedAnswer.kind === 'choice');
+      q.protectedAnswer.correctOptionId = 'far-side';
+      delete q.misconceptions;
+      manifests[0].renditions[0].registryKey = 'synthetic.alternate.en';
+      manifests[0].license.owner = 'alternative synthetic owner';
+      definitions[0].questionIds.reverse();
+      offered.assessment = AssessmentCatalog.synthetic(provisional, questions);
+      offered.assets = new AssetCatalog(provisional, manifests);
+      offered.activities = new EducationalActivityCatalog(provisional, offered.assessment, definitions);
+      assert.equal(provisional.instructionalCatalogs(), undefined);
+    };
+    return offered;
+  });
+  const index = new CurriculumIndex(snapshot);
+  const pinned = index.instructionalCatalogs()!;
+  const question = pinned.assessment!.get(questionId);
+  const asset = pinned.assets!.get(assetId);
+  const activity = pinned.activities!.get(activityId);
+  assert.deepEqual(question, offered.assessment!.get(questionId));
+  assert.deepEqual(asset, offered.assets!.get(assetId));
+  assert.deepEqual(activity, offered.activities!.get(activityId));
+  changeInputsAndReplace();
+  const otherQuestion = offered.assessment!.get(questionId);
+  assert.notEqual(otherQuestion.publicByLanguage.en!.prompt, question.publicByLanguage.en!.prompt);
+  assert.notDeepEqual(otherQuestion.protectedAnswer, question.protectedAnswer);
+  const otherAsset = offered.assets!.get(assetId);
+  assert.notEqual(otherAsset.renditions[0].registryKey, asset.renditions[0].registryKey);
+  assert.notEqual(otherAsset.license.owner, asset.license.owner);
+  assert.notDeepEqual(offered.activities!.get(activityId).questionIds, activity.questionIds);
+
+  pinned.assessment!.get(questionId).publicByLanguage.en!.prompt = 'Changed returned copy';
+  pinned.assets!.get(assetId).renditions.length = 0;
+  pinned.activities!.get(activityId).questionIds.reverse();
+  pinned.activities!.question(questionId).hints!.length = 0;
+  assert.deepEqual(pinned.assessment!.get(questionId), question);
+  assert.deepEqual(pinned.assets!.get(assetId), asset);
+  assert.deepEqual(pinned.activities!.get(activityId), activity);
+  assert.deepEqual(pinned.activities!.question(questionId), question);
+  assert.ok([pinned, pinned.assessment, pinned.assets, pinned.activities].every(Object.isFrozen));
+  assert.equal(new CurriculumIndex(snapshot).instructionalCatalogs(), pinned);
+  assert.throws(() => loadSyntheticPackage(JSON.stringify(pkg), () => offered), /curriculum index/);
+});
+
+test('late catalog requires a new admission even for identical curriculum bytes', async () =>
+  withSyntheticLearningDatabase(({db, learners}) => {
+    const raw = JSON.stringify(fictionalInstructionPackage());
+    const partial: InstructionAuthorities = {};
+    const first = new CurriculumIndex(loadSyntheticPackage(raw, i => {
+      partial.assessment = fictionalAuthorities(i).assessment;
+      return partial;
+    }));
+    const second = new CurriculumIndex(loadSyntheticPackage(raw, fictionalAuthorities));
+    assert.equal(first.digest, second.digest);
+    partial.assets = fictionalAuthorities(first).assets;
+    const owner = learners[0].context, objectiveId = 'demo:objective:describe-light';
+    const session = createLearningSession(db, owner, first, {subjectId:'demo:subject:science',
+      chapterId:'demo:chapter:lamp-globe', topicId:'demo:topic:lamp-globe-model', objectiveId,
+      requestedLanguage:'en'}, 1000, 5000);
+    const lookup = (index: CurriculumIndex) => resolveMaterial(db, owner, index, session.sessionId,
+      objectiveId, 'demo:instruction:worked', 1500)!;
+    const before = lookup(first), after = lookup(second);
+    assert.equal(before.text, after.text);
+    assert.equal(before.resourceStatus, 'unavailable');
+    assert.equal(before.resourceId, undefined);
+    assert.equal(after.resourceStatus, 'catalog_validated');
+    assert.equal(first.instructionalCatalogs()!.assets, undefined);
   }));
