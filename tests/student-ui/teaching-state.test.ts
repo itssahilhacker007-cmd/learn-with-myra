@@ -20,7 +20,7 @@ const response: RequestTeachingResponse = { schemaVersion: 1, topicId: topic.top
 test('duplicate events and subscriber changes retain one originating attempt; fresh actions replace delivered data', async () => {
   let calls = 0;
   let resolve!: (r: RequestTeachingResponse) => void;
-  const owner = createTeachingOwner(classroom, { explain: async (session, input) => {
+  const owner = createTeachingOwner(classroom, { teach: async (session, input) => {
     calls++;
     assert.equal(session.sessionId, classroom.session.sessionId);
     if (calls === 2) throw new TeachingError('withheld');
@@ -38,7 +38,7 @@ test('duplicate events and subscriber changes retain one originating attempt; fr
   assert.equal(calls, 1);
   resolve(response);
   await pending;
-  assert.deepEqual(owner.snapshot(), { status: 'delivered', attempt: { sessionId: response.sessionId, topicId: response.topicId, concept }, response });
+  assert.deepEqual(owner.snapshot(), { status: 'delivered', attempt: { sessionId: response.sessionId, topicId: response.topicId, concept, request: { conceptId: concept.conceptId, intent: 'explain' } }, response });
   const fresh = owner.start(second.conceptId);
   assert.equal(owner.snapshot().status, 'pending');
   assert.ok(!('response' in owner.snapshot()));
@@ -51,7 +51,7 @@ test('duplicate events and subscriber changes retain one originating attempt; fr
 for (const kind of ['inactive','unconfirmed'] as const) {
   test(kind + ' persists across classroom subscriptions and blocks resubmission', async () => {
     let calls = 0;
-    const owner = createTeachingOwner(classroom, { explain: async () => { calls++; throw new TeachingError(kind); } });
+    const owner = createTeachingOwner(classroom, { teach: async () => { calls++; throw new TeachingError(kind); } });
     await owner.start(concept.conceptId);
     owner.subscribe(() => {})();
     await owner.start(second.conceptId);
@@ -64,7 +64,7 @@ test('disposal cancels the old owner and a late response cannot publish', async 
   let finish!: (value: RequestTeachingResponse) => void;
   let calls = 0;
   let signal!: AbortSignal;
-  const owner = createTeachingOwner(classroom, { explain: async (_session, _request, caller) => {
+  const owner = createTeachingOwner(classroom, { teach: async (_session, _request, caller) => {
     calls++; signal = caller; return new Promise(resolve => { finish = resolve; });
   } });
   const pending = owner.start(concept.conceptId);
@@ -97,3 +97,52 @@ test('long public question ID is delivered for its concept and permits a deliber
   }
   assert.deepEqual(calls, Array(2).fill('POST /api/education/v1/sessions/' + classroom.session.sessionId + '/teaching'));
 });
+
+for (const outcome of ['delivered', 'unavailable content', 'inactive', 'withheld', 'interrupted', 'disposed']) {
+  test('hint owns the originating selection and blocks competing transport: ' + outcome, async t => {
+    let finish!: (r: Response) => void;
+    let interrupt!: () => void;
+    const calls: unknown[] = [];
+    t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+      calls.push(JSON.parse(String(init.body)));
+      return new Promise<Response>((resolve, reject) => { finish = resolve; interrupt = () => reject(new TypeError()); });
+    });
+    const owner = createTeachingOwner(classroom, createEducationClient('test-only', new AbortController().signal));
+    const leave = owner.subscribe(() => {
+      if (owner.snapshot().status !== 'pending') return;
+      void owner.start(second.conceptId, 3);
+      void owner.start(second.conceptId);
+      void owner.conversation!.send('Why?');
+    });
+    const pending = owner.start(concept.conceptId, 2);
+    leave();
+    const request = { conceptId: concept.conceptId, intent: 'hint', hintLevel: 2 };
+    assert.deepEqual(calls, [request]);
+    const claimed = owner.snapshot();
+    assert.ok(claimed.status === 'pending');
+    assert.deepEqual(claimed.attempt.request, request);
+    if (outcome === 'disposed') owner.dispose();
+    if (outcome === 'interrupted') interrupt();
+    else if (outcome === 'unavailable content') finish(Response.json({ error: { code: 'CONTENT_UNAVAILABLE', message: 'Unavailable.' } }, { status: 503 }));
+    else if (outcome === 'withheld' || outcome === 'inactive') finish(Response.json({ error: {
+      code: outcome === 'withheld' ? 'BUSY' : 'SESSION_NOT_ACTIVE', message: 'Unavailable.' } }, { status: 409 }));
+    else finish(Response.json({ ...response, hint: { level: 1, text: 'A clue.' } }));
+    await pending;
+    const state = owner.snapshot();
+    if (outcome === 'delivered') {
+      assert.ok(state.status === 'delivered');
+      assert.equal(state.attempt, claimed.attempt);
+      assert.equal(state.response.hint?.level, 1);
+      const next = owner.start(concept.conceptId, 2);
+      assert.deepEqual(calls, [request, request]);
+      assert.ok(!('response' in owner.snapshot()));
+      finish(Response.json(response)); await next;
+    } else {
+      assert.equal(state.status, outcome === 'disposed' ? 'unavailable' : ['interrupted', 'unavailable content'].includes(outcome) ? 'unconfirmed' : outcome);
+      if (outcome === 'unavailable content') assert.ok('contentUnavailable' in state && state.contentUnavailable);
+      await owner.start(second.conceptId); await owner.start(second.conceptId, 1); await owner.conversation!.send('Why?');
+      assert.equal(calls.length, 1);
+    }
+    owner.dispose();
+  });
+}
