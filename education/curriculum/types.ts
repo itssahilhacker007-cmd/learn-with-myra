@@ -52,6 +52,7 @@ export interface KnowledgeRecord {
 }
 
 export interface CurriculumPackage {
+  instruction?: import('../instruction/types').InstructionV1;
   schemaVersion: 1;
   namespace: string;
   packageId: string;

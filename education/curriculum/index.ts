@@ -56,6 +56,7 @@ export class CurriculumIndex {
   recordsFor(dimension: IndexDimension, key: string): KnowledgeRecord[] {
     return structuredClone(this.#lookup[dimension].get(key) ?? []);
   }
+  instruction() { return structuredClone(this.#pkg.instruction); }
   source(sourceId: string): CurriculumPackage['sourceCatalog'][number] | undefined {
     const value = this.#pkg.sourceCatalog.find((item) => item.sourceId === sourceId);
     return value ? structuredClone(value) : undefined;

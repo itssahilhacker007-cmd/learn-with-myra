@@ -63,8 +63,9 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
   let encoded: string;
   try { encoded = JSON.stringify(input); } catch { fail('package', 'not serializable'); }
   if (!encoded || Buffer.byteLength(encoded, 'utf8') > CURRICULUM_LIMITS.packageBytes) fail('package', 'byte limit exceeded');
-  const pkg = object(input, 'package', ['schemaVersion', 'namespace', 'packageId', 'contentVersion', 'publicationStatus',
-    'sourceCatalog', 'subjects', 'chapters', 'topics', 'concepts', 'objectives', 'records']);
+  const required = ['schemaVersion', 'namespace', 'packageId', 'contentVersion', 'publicationStatus',
+    'sourceCatalog', 'subjects', 'chapters', 'topics', 'concepts', 'objectives', 'records'];
+  const pkg = object(input, 'package', [...required, 'instruction'], required);
   if (pkg.schemaVersion !== 1) fail('package.schemaVersion', 'unsupported version');
   const namespace = string(pkg.namespace, 'package.namespace', 32);
   if (!/^[a-z][a-z0-9-]*$/.test(namespace)) fail('package.namespace', 'invalid namespace');
@@ -236,5 +237,110 @@ export function validateCurriculumPackage(input: unknown): CurriculumPackage {
         || typeof rule.unitName !== 'string' || !/^[a-z]{2,30}$/.test(rule.unitName)) fail(p, 'invalid supported fact rule');
     }
   });
-  return input as CurriculumPackage;
+  const validated = input as CurriculumPackage;
+  if (pkg.instruction !== undefined) validateInstruction(validated, pkg.instruction);
+  return validated;
+}
+
+function validateInstruction(pkg: CurriculumPackage, raw: unknown) {
+  const p = 'package.instruction';
+  const v = object(raw, p, ['version', 'relations', 'materials', 'alignments']);
+  if (v.version !== 1) fail(p, 'unsupported version');
+  const ns = pkg.namespace;
+  const ids = new Set<string>();
+  const records = new Map<string, CurriculumPackage['records'][number]>(pkg.records.map(r => [r.recordKey, r]));
+  function scope(rawScope: unknown) {
+    const s = object(rawScope, p, ['topicId', 'objectiveId', 'conceptId'], ['topicId', 'objectiveId']);
+    const objective = pkg.objectives.find(o => o.objectiveId === s.objectiveId && o.topicId === s.topicId);
+    if (!objective || (s.conceptId !== undefined && !pkg.concepts.some(c =>
+      c.conceptId === s.conceptId && c.topicId === s.topicId && c.objectiveIds.includes(objective.objectiveId)))) {
+      fail(p, 'invalid instructional scope');
+    }
+    return { topic: objective.topicId, objective: objective.objectiveId, concept: s.conceptId };
+  }
+  function scopedRecord(key: unknown, s: ReturnType<typeof scope>) {
+    const record = records.get(id(key, p, ns, 'knowledge'));
+    if (!record || record.topicId !== s.topic || !record.objectiveIds.includes(s.objective)
+      || (s.concept !== undefined && !record.conceptIds.some(c => c === s.concept))) fail(p, 'invalid record scope');
+    return record;
+  }
+  const graph = new Map<string, Set<string>>();
+  const outgoing = new Map<string, number>();
+  const node = (s: ReturnType<typeof scope>) => s.objective + '/' + (s.concept ?? '');
+  for (const rawEdge of array(v.relations, p, 128)) {
+    const r = object(rawEdge, p, ['id','kind','source','destination','returnObjectiveId','evidence'],
+      ['id','kind','source','destination','evidence']);
+    unique(ids, id(r.id, p, ns, 'relation'), p);
+    const kind = enumValue(r.kind, p, ['supports','prerequisite','reinforces','next']);
+    const from = scope(r.source), to = scope(r.destination);
+    if (from.topic !== to.topic || node(from) === node(to)) fail(p, 'cross-topic or self relationship');
+    const evidence = idList(r.evidence, p, ns, 'knowledge', 4);
+    if (!evidence.length) fail(p, 'missing relationship evidence');
+    for (const key of evidence) {
+      const record = scopedRecord(key, to);
+      if (!['fact','evidence','explanation'].includes(record.kind)) fail(p, 'invalid relationship evidence');
+    }
+    const count = (outgoing.get(from.objective) ?? 0) + 1;
+    if (count > 8) fail(p, 'too many outgoing relationships');
+    outgoing.set(from.objective, count);
+    if (kind === 'supports' || kind === 'prerequisite') {
+      if (r.returnObjectiveId !== from.objective) fail(p, 'incorrect return target');
+      // Also check objective-level cycles when two edges use different concepts of one objective.
+      for (const [a,b] of [[node(from),node(to)], ...(from.objective === to.objective ? [] : [[from.objective,to.objective]])]) {
+        const edges = graph.get(a) ?? new Set<string>();
+        edges.add(b); graph.set(a, edges);
+      }
+    } else if (r.returnObjectiveId !== undefined) fail(p, 'unexpected return target');
+  }
+  const visited = new Set<string>(), visiting = new Set<string>();
+  function visit(key: string) {
+    if (visiting.has(key)) fail(p, 'cyclic instructional dependency');
+    if (visited.has(key)) return;
+    visiting.add(key);
+    for (const other of graph.get(key) ?? []) visit(other);
+    visiting.delete(key); visited.add(key);
+  }
+  for (const key of graph.keys()) visit(key);
+
+  const familyOwners = new Map<string,string>();
+  const aligned = new Set<string>();
+  for (const rawAlignment of array(v.alignments, p, 100)) {
+    const a = object(rawAlignment, p, ['questionId','scope','equivalentGroup','exposureFamily','difficulty','ruleVersion','languages']);
+    const s = scope(a.scope);
+    unique(aligned, id(a.questionId, p, ns, 'question'), p);
+    for (const family of [id(a.equivalentGroup,p,ns,'equivalent'),id(a.exposureFamily,p,ns,'exposure')]) {
+      if (familyOwners.has(family) && familyOwners.get(family) !== s.objective) fail(p, 'conflicting family scope');
+      familyOwners.set(family,s.objective);
+    }
+    if (![1,2,3].includes(a.difficulty as number) || !/^[A-Za-z0-9._-]+$/.test(string(a.ruleVersion,p,64))) fail(p,'invalid alignment');
+    const languages = array(a.languages,p,2);
+    if (!languages.length || new Set(languages).size !== languages.length) fail(p,'invalid languages');
+    languages.forEach(l => enumValue(l,p,['en','mr']));
+  }
+  const kinds = { guide:['question'], diagnostic:['question'], clue:['hint'], detail:['hint'],
+    guided_steps:['explanation'], example:['explanation'], alternative_explanation:['explanation','misconception'],
+    reinforcement:['fact','evidence','explanation'] };
+  for (const rawMaterial of array(v.materials, p, 128)) {
+    const m = object(rawMaterial,p,['id','scope','purpose','record','language','exposure','misconception','resource'],
+      ['id','scope','purpose','record','language','exposure']);
+    unique(ids,id(m.id,p,ns,'instruction'),p);
+    const s = scope(m.scope), record = scopedRecord(m.record,s);
+    const purpose = enumValue(m.purpose,p,Object.keys(kinds)) as keyof typeof kinds;
+    if (!kinds[purpose].includes(record.kind) || m.language !== record.language
+      || (purpose === 'clue' && record.hintLevel !== 1) || (purpose === 'detail' && record.hintLevel !== 2)) fail(p,'incompatible material wording');
+    if (m.exposure !== 'unknown') {
+      const families = idList(m.exposure,p,ns,'exposure',8);
+      if (families.some(f => familyOwners.get(f) !== s.objective)) fail(p,'unknown or incompatible exposure family');
+      if (m.resource && !families.length) fail(p,'resource exposure must be classified or unknown');
+    }
+    if (m.resource !== undefined) {
+      const resource = string(m.resource,p);
+      id(resource,p,ns,resource.startsWith(ns + ':asset:') ? 'asset' : 'activity');
+    }
+    if (m.misconception !== undefined) {
+      const mapping = object(m.misconception,p,['questionId','mappingId']);
+      if (record.kind !== 'misconception' || !aligned.has(id(mapping.questionId,p,ns,'question'))
+        || !/^[A-Za-z0-9_-]+$/.test(string(mapping.mappingId,p,80))) fail(p,'invalid misconception association');
+    }
+  }
 }

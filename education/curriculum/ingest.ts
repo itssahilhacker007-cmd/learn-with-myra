@@ -3,6 +3,9 @@ import { CURRICULUM_LIMITS, type CurriculumPackage, type CurriculumSnapshot,
   type PublicationRegistry, type StagedPackage } from './types';
 import { CurriculumValidationError, validateCurriculumPackage } from './validate';
 
+import { CurriculumIndex } from './index';
+import { validateAuthorities, type CatalogFactory } from '../instruction/catalogs';
+
 const issuedSnapshots = new WeakSet<object>();
 const issuedStages = new WeakSet<object>();
 
@@ -27,17 +30,26 @@ export function stagePackage(raw: string | Uint8Array): StagedPackage {
   return staged;
 }
 
-function snapshot(staged: StagedPackage, trust: 'synthetic' | 'verified', publicationId: string): CurriculumSnapshot {
+function snapshot(staged: StagedPackage, trust: 'synthetic' | 'verified', publicationId: string, catalogs?: CatalogFactory): CurriculumSnapshot {
   const result = freezeDeep({ package: structuredClone(staged.package) as CurriculumPackage, digest: staged.digest,
     contentVersion: staged.package.contentVersion, trust, publicationId });
   issuedSnapshots.add(result);
-  return result;
+  try {
+    if (result.package.instruction) {
+      const index = new CurriculumIndex(result);
+      validateAuthorities(index, result.package.instruction, catalogs?.(index) ?? {});
+    }
+    return result;
+  } catch (error) {
+    issuedSnapshots.delete(result);
+    throw error;
+  }
 }
 
 export function isIngestedSnapshot(value: CurriculumSnapshot): boolean { return issuedSnapshots.has(value); }
 
 /** Only fictional demo records are available without a trusted production approval. */
-export function loadSyntheticPackage(raw: string | Uint8Array): CurriculumSnapshot {
+export function loadSyntheticPackage(raw: string | Uint8Array, catalogs?: CatalogFactory): CurriculumSnapshot {
   const staged = stagePackage(raw);
   const pkg = staged.package;
   if (pkg.namespace !== 'demo' || pkg.publicationStatus !== 'development'
@@ -45,11 +57,11 @@ export function loadSyntheticPackage(raw: string | Uint8Array): CurriculumSnapsh
     || pkg.records.some((record) => record.verificationStatus !== 'synthetic' || record.publicationStatus !== 'development')) {
     throw new CurriculumValidationError(pkg.packageId, 'not a synthetic development package');
   }
-  return snapshot(staged, 'synthetic', `demo:${staged.digest}`);
+  return snapshot(staged, 'synthetic', `demo:${staged.digest}`, catalogs);
 }
 
 /** The registry is backend-controlled and separate from imported package bytes. */
-export function publishPackage(staged: StagedPackage, registry: PublicationRegistry): CurriculumSnapshot {
+export function publishPackage(staged: StagedPackage, registry: PublicationRegistry, catalogs?: CatalogFactory): CurriculumSnapshot {
   if (!issuedStages.has(staged)) throw new CurriculumValidationError('package', 'staging provenance missing');
   const pkg = staged.package;
   if (pkg.namespace === 'demo' || pkg.sourceCatalog.some((source) => source.fictional)
@@ -73,5 +85,5 @@ export function publishPackage(staged: StagedPackage, registry: PublicationRegis
   if (pkg.sourceCatalog.some((source) => !approvedRights.has(source.rightsEvidenceId))) {
     throw new CurriculumValidationError(pkg.packageId, 'rights approval missing');
   }
-  return snapshot(staged, 'verified', approval.publicationId);
+  return snapshot(staged, 'verified', approval.publicationId, catalogs);
 }
