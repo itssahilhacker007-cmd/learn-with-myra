@@ -60,8 +60,8 @@ function rebuildTable(db: StudentDatabase, name: string, change: (sql: string) =
 }
 
 test('fresh schema, migration metadata, SQLite settings and closure', async () => withDatabase((db) => {
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 4);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n, 5);
   assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
   assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
   assert.equal(db.prepare('PRAGMA synchronous').get()?.synchronous, 2);
@@ -90,7 +90,7 @@ test('v1 learner data survives the v2 attempt-order migration', async () => {
     } finally { v1.close(); }
     const migrated = openStudentDatabase({ studentDataDir: dir });
     try {
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 4);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 5);
       assert.equal(migrated.prepare('SELECT count(*) AS n FROM learners').get()?.n, SYNTHETIC_LEARNERS.length);
       assert.equal(migrated.prepare('SELECT count(*) AS n FROM assessment_attempt_order').get()?.n, 0);
     } finally { migrated.close(); }
@@ -141,7 +141,7 @@ test('v2 historical activity data survives v3 without invented definition bindin
   try {
     const migrated = openStudentDatabase({ studentDataDir: dir });
     try {
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 4);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 5);
       assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?').get('run:legacy')?.state,
         'active');
       assert.equal(migrated.prepare('SELECT state FROM activity_runs WHERE run_id = ?')
@@ -246,8 +246,8 @@ test('nullable CHECK constraints reject missing terminal timestamps and half-pre
 test('migration checksum, history and future version fail closed; failed migration rolls back', async () => withDatabase((db, dir) => {
   applyMigrations(db);
   assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-    { version: 5, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
+    { version: 6, sql: 'CREATE TABLE should_rollback (id INTEGER) STRICT; INVALID SQL;' }]), /MIGRATION_FAILED/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='should_rollback'").get(), undefined);
   db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 1').run('0'.repeat(64));
   db.close();
@@ -310,8 +310,8 @@ test('missing required index and unexpected trigger are safe schema mismatches',
     await withDatabase((db, dir) => {
       change(db);
       assert.throws(() => applyMigrations(db, [...STORAGE_MIGRATIONS,
-        { version: 5, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
+        { version: 6, sql: 'CREATE TABLE future_test (id INTEGER) STRICT;' }]), /SCHEMA_MISMATCH/);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
       assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'future_test'").get(), undefined);
       db.close();
       assert.throws(() => openStudentDatabase({ studentDataDir: dir }), /SCHEMA_MISMATCH/);

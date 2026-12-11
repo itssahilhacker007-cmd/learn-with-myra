@@ -1,3 +1,4 @@
+import { recordExposure, recordQuestionExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { ActivityId, CompleteActivityRequest, CompleteActivityResponse, GameDefinition,
   QuestionDelivery, StartActivityResponse, SubjectId } from '../../shared/education/contracts.v1';
@@ -146,6 +147,7 @@ export function getOrStartActivity(db: StudentDatabase, context: AuthorizedLearn
         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(runId, learnerId, sessionId,
         entry.game.activityId, entry.game.gameId, catalog.index.digest, entry.activityRuleVersion, nowMs, nowMs);
     }
+    for (const question of entry.questions) recordQuestionExposure(db,catalog.index,learnerId,question.objectiveId,question.questionId,nowMs);
     return { activityRunId: runId as StartActivityResponse['activityRunId'],
       sessionId: sessionId as StartActivityResponse['sessionId'], activityId,
       gameId: entry.game.gameId, questions: structuredClone(Array.from(entry.questions)), state: 'active' };
@@ -257,6 +259,7 @@ export function completeActivityInTransaction(db: StudentDatabase, context: Auth
       .run(learnerId, runId, nowMs, entry.activityRuleVersion,
         outcome.score?.earned ?? null, outcome.score?.possible ?? null, revision);
   }
+  for (const objective of entry.game.objectiveIds) recordExposure(db,learnerId,objective,catalog.index.digest,'unknown',nowMs);
   return { activityRunId: runId as CompleteActivityResponse['activityRunId'], state,
     feedback: outcome.feedback, remainingQuestionIds: Array.from(outcome.remainingQuestionIds) as CompleteActivityResponse['remainingQuestionIds'],
     ...(state === 'completed' && outcome.score ? { score: outcome.score } : {}), progressRevision: revision };

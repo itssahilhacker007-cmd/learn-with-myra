@@ -1,3 +1,5 @@
+import { reserveCommand, revalidateLease, advance, failLease, type Lease, type InstructionRequest } from '../instruction/commandRepo';
+import { contentSeal, recordExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { ActivityId, CompleteActivityRequest, CompleteActivityResponse, EducationApiError,
   QuestionDelivery, QuestionId, StartActivityResponse, SubmitAnswerRequest, SubmitAnswerResponse,
@@ -58,7 +60,7 @@ function isVerifiedRef(value: unknown): boolean {
     && (typeof location.page === 'string' || typeof location.section === 'string');
 }
 
-function isTeachingResponse(value: unknown): value is TeachingResponse {
+export function isTeachingResponse(value: unknown): value is TeachingResponse {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
   if (Object.keys(item).some((key) => !['schemaVersion', 'sessionId', 'turnId', 'topicId',
@@ -112,6 +114,19 @@ function referencesBelongToIndex(index: CurriculumIndex, topicId: string,
       && (source.location.page ?? null) === (ref.location.page ?? null)
       && (source.location.section ?? null) === (ref.location.section ?? null);
   }));
+}
+
+async function generateBeforeDeadline(teacher:Teacher,backend:BackendTeachingContext,request:TeachingRequest,outer?:AbortSignal) {
+  const deadline=AbortSignal.timeout(30_000);
+  const signal=outer ? AbortSignal.any([outer,deadline]) : deadline;
+  signal.throwIfAborted();
+  let onAbort:()=>void = ()=>{};
+  const cancelled=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new LearningServiceError('INFERENCE_FAILED'));
+    signal.addEventListener('abort',onAbort,{once:true});
+  });
+  try { return await Promise.race([teacher.teach({backend,request,signal}),cancelled]); }
+  finally { signal.removeEventListener('abort',onAbort); }
 }
 
 /** Internal synchronous orchestration and short inference reservation/finalization. */
@@ -183,6 +198,25 @@ export class LearningService {
   async handleTeachingMessage(context: AuthorizedLearnerContext, index: CurriculumIndex, teacher: Teacher,
     sessionId: string, clientRequestId: string, request: TeachingRequest,
     policy: TeachingPolicy, signal?: AbortSignal): Promise<TeachingResponse> {
+    if (clientRequestId.startsWith('instr:')) throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+    return this.runTeaching(context,index,teacher,sessionId,clientRequestId,request,policy,signal);
+  }
+
+  handleInstructionTeaching(context: AuthorizedLearnerContext, index: CurriculumIndex, teacher: Teacher,
+    sessionId:string, command:InstructionRequest, request:TeachingRequest, policy:TeachingPolicy, signal?:AbortSignal) {
+    if (!['explain','doubt','reply'].includes(command.kind) || request.objectiveId!==command.objective
+      || policy.assessment.protected || policy.assetCandidates.length || policy.activityCandidates.length) {
+      throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
+    }
+    return this.runTeaching(context,index,teacher,sessionId,command.requestId,structuredClone(request),
+      structuredClone(policy),signal,structuredClone(command));
+  }
+
+  private async runTeaching(context: AuthorizedLearnerContext, index: CurriculumIndex, teacher: Teacher,
+    sessionId:string, clientRequestId:string, request:TeachingRequest, policy:TeachingPolicy,
+    signal?:AbortSignal, instruction?:InstructionRequest):Promise<TeachingResponse> {
+    const environment=(now:number)=>({db:this.db,owner:context,index,sessionId,now});
+    let lease:Lease|undefined;
     if (typeof request.studentMessage !== 'string' || !request.studentMessage.trim()
       || request.studentMessage.length > 2_000) throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
     const key: LedgerKey = { operation: 'teaching_message', resourceId: sessionId, clientRequestId };
@@ -190,11 +224,24 @@ export class LearningService {
       conceptId: request.conceptId ?? null, objectiveId: request.objectiveId ?? null, scope: request.scope };
     const { reservation, initialProtection, initialPolicyProtected } = writeTransaction(this.db, () => {
       const nowMs = this.clock();
+      if (instruction) {
+        const command=reserveCommand(environment(nowMs),this.ledger,instruction,payload,true,contentSeal('teaching-policy',policy));
+        if (command.kind==='replay') {
+          if (command.display.kind!=='teaching') throw new LearningServiceError('BUSY');
+          return {reservation:{kind:'replay' as const,status:200,response:command.display.response},
+            initialProtection:assessmentProtectionSnapshot(this.db,context,nowMs),initialPolicyProtected:false};
+        }
+        const current=this.db.prepare('SELECT stage FROM instruction_sessions WHERE learner_id=? AND session_id=?').get(context.learnerId,sessionId);
+        if (current?.stage==='check' || current?.stage==='detour') throw new LearningServiceError('BUSY');
+        lease=command.lease;
+        key.clientRequestId=lease.teachingKey!;
+      }
       const policyProtected = policy.assessment.protected;
       if (typeof policyProtected !== 'boolean') throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       const protection = assessmentProtectionSnapshot(this.db, context, nowMs);
       const value = reserveInTransaction(this.db, context, this.ledger, key, payload,
-        nowMs, isTeachingLedgerResponse);
+        nowMs, isTeachingLedgerResponse,lease?.token);
+      if (instruction && value.kind!=='reserved') throw new LearningServiceError('BUSY');
       if (value.kind === 'replay' && (policyProtected || protection.activeIds.length > 0
         || (value.status < 400 && value.unrestrictedEpoch !== protection.epoch))) {
         throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
@@ -227,12 +274,15 @@ export class LearningService {
       };
       // Every external or asynchronous operation runs after the reservation commits.
       if (this.db.isTransaction) throw new LearningServiceError('INFERENCE_FAILED');
-      const result = await teacher.teach({ backend, request, signal });
+      const result = instruction
+        ? await generateBeforeDeadline(teacher, backend, request, signal)
+        : await teacher.teach({ backend, request, signal });
       if (signal?.aborted) throw new LearningServiceError('INFERENCE_FAILED');
       const response = result.response;
       if (!isTeachingResponse(response) || response.sessionId !== sessionId || response.turnId !== turnId
         || response.topicId !== session.topicId || response.requestedLanguage !== session.requestedLanguage
         || ((index.trust === 'synthetic' || backend.assessment.protected) && response.verifiedRefs.length !== 0)
+        || (instruction && (response.recommendedAssetId || response.recommendedActivityId))
         || !referencesBelongToIndex(index, session.topicId, response.verifiedRefs)) {
         throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
       }
@@ -245,10 +295,13 @@ export class LearningService {
           || !sameProtectionSnapshot(initialProtection, currentProtection)) {
           throw new LearningServiceError('INVALID_TEACHING_RESPONSE');
         }
+        if (lease) revalidateLease(environment(nowMs),this.ledger,lease,contentSeal('teaching-policy',policy));
         finishInTransaction(this.db, context, this.ledger, key, reservation.leaseToken,
           nowMs, 200, response, isTeachingLedgerResponse, {
             epoch: currentProtection.epoch, unrestricted: !initialPolicyProtected && currentProtection.activeIds.length === 0,
-          });
+          },lease?.token);
+        if (lease) advance(environment(nowMs),lease,{stage:'explain',locator:{kind:'teaching',turnId:response.turnId}});
+        recordExposure(this.db,context.learnerId,request.objectiveId??session.objectiveId,index.digest,'unknown',nowMs);
       });
       try { if (!initialPolicyProtected) this.turns?.record(context.learnerId,response,initialProtection); }
       catch { /* Optional speech availability cannot change a committed teaching result. */ }
@@ -258,9 +311,12 @@ export class LearningService {
       const failure: EducationApiError = { error: { code: signal?.aborted ? 'TIMEOUT' : 'SERVICE_UNAVAILABLE',
         message: 'The teaching response is unavailable. Please try again with a new request.' } };
       try {
-        writeTransaction(this.db, () => finishInTransaction(this.db, context, this.ledger, key,
+        writeTransaction(this.db, () => {
+          finishInTransaction(this.db, context, this.ledger, key,
           reservation.leaseToken, this.clock(), signal?.aborted ? 504 : 503,
-          failure, isTeachingLedgerResponse));
+          failure, isTeachingLedgerResponse,undefined,lease?.token);
+          if (lease) failLease(environment(this.clock()),lease,Boolean(signal?.aborted));
+        });
       } catch { /* Stale leases and revoked access cannot finalize. */ }
       if (error instanceof LearningServiceError) throw error;
       throw new LearningServiceError('INFERENCE_FAILED');

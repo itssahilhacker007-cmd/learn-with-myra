@@ -1,3 +1,4 @@
+import { recordExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { QuestionId, QuestionIssueId, StudentAnswer, SubmitAnswerResponse } from '../../shared/education/contracts.v1';
 import { CurriculumIndex } from '../curriculum/index';
@@ -116,6 +117,7 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
   const transitioned = db.prepare("UPDATE question_issues SET state = 'answered' WHERE issue_id = ? AND learner_id = ? AND state = 'issued'")
     .run(issue.issueId, learnerId);
   if (transitioned.changes !== 1) throw new AssessmentError('INVALID_ASSESSMENT');
+  recordExposure(db,learnerId,issue.objectiveId,index.digest,'unknown',nowMs);
   return { questionId, correct: outcome.correct, feedback: outcome.feedback,
     ...(outcome.hintLevel === undefined ? {} : { hintLevel: outcome.hintLevel }), progressRevision: revision };
 }

@@ -1,10 +1,12 @@
+import { writeTransaction } from '../storage/transaction';
+import { verifyCheckDefinition } from '../instruction/checkRepo';
 import type { ObjectiveId, ObjectiveProgressState, QuestionDelivery, QuestionId, GetQuestionResponse, SubmitAnswerRequest,
   SubmitAnswerResponse } from '../../shared/education/contracts.v1';
 import { getOwnedProgress, authorizeSyntheticProgressEvent } from '../storage/progressRepo';
 import { authorizeSyntheticAssessmentOutcome } from '../storage/assessmentRepo';
 import { requireAuthorizedLearner, type AuthorizedLearnerContext } from '../storage/identity';
 import { LearningService } from '../storage/learningService';
-import { getExactOwnedIssue, getOrIssueQuestion, requireActiveCurriculumSession } from '../storage/questionRepo';
+import { getExactOwnedIssue, getOrIssueQuestionInTransaction, requireActiveCurriculumSession } from '../storage/questionRepo';
 import type { StudentDatabase } from '../storage/sqlite';
 import { AssessmentCatalog } from './catalog';
 import { selectAdaptiveAction } from './adaptivePolicy';
@@ -44,8 +46,12 @@ export class AssessmentService {
     objectiveId: ObjectiveId | undefined, nowMs: number, ttlMs: number): GetQuestionResponse {
     const learnerId = requireAuthorizedLearner(this.db, context);
     const session = this.sessionLanguage(learnerId, sessionId);
-    return getOrIssueQuestion(this.db, context, this.catalog.questionCatalog(session), sessionId,
-      objectiveId, this.mastery.assessmentRuleVersion, nowMs, ttlMs);
+    return writeTransaction(this.db, () => {
+      const issue=getOrIssueQuestionInTransaction(this.db,context,this.catalog.questionCatalog(session),sessionId,
+        objectiveId,this.mastery.assessmentRuleVersion,nowMs,ttlMs);
+      verifyCheckDefinition(this.db,learnerId,sessionId,issue.questionIssueId,this.catalog.index,this.catalog.get(issue.questionId));
+      return issue;
+    });
   }
 
   submit(context: AuthorizedLearnerContext, sessionId: string,
@@ -71,6 +77,7 @@ export class AssessmentService {
           if (issue.objectiveId !== definition.objectiveId || issue.curriculumDigest !== this.catalog.index.digest
             || issue.assessmentRuleVersion !== definition.ruleVersion
             || issue.answerKind !== definition.protectedAnswer.kind) throw new Error('ASSESSMENT_ISSUE_MISMATCH');
+          verifyCheckDefinition(this.db,learnerId,sessionId,issue.issueId,this.catalog.index,definition);
           const scope = this.catalog.scope(definition, session.requestedLanguage);
           const evaluation = evaluateAnswer(definition, scope, request.answer);
           const history = this.history(learnerId, definition.objectiveId);

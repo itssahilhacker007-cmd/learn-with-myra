@@ -73,9 +73,9 @@ export function canonicalPayload(value: unknown): string {
   return result;
 }
 
-function validatedKey(key: LedgerKey): LedgerKey {
+function validatedKey(key: LedgerKey, privateLease?:string): LedgerKey {
   if (!['teaching_message', 'assessment_answer', 'activity_complete'].includes(key.operation)
-    || typeof key.clientRequestId !== 'string' || !UUID.test(key.clientRequestId)
+    || typeof key.clientRequestId !== 'string' || (!UUID.test(key.clientRequestId) && !(privateLease && key.operation==='teaching_message' && key.clientRequestId.startsWith('instr:') && UUID.test(key.clientRequestId.slice(6))))
     || typeof key.resourceId !== 'string' || key.resourceId.length > 160
     || !new RegExp(`^${key.operation === 'activity_complete' ? 'run' : 'session'}:[0-9a-f-]{36}$`, 'i')
       .test(key.resourceId)) throw new IdempotencyError('INVALID_REQUEST');
@@ -107,14 +107,25 @@ function currentTime(nowMs: number, config: LedgerConfig): void {
     || !Number.isSafeInteger(nowMs + config.leaseMs)) throw new IdempotencyError('INVALID_REQUEST');
 }
 
+function pairedLease(db:StudentDatabase, learner:string, key:LedgerKey, token:string, now:number) {
+  const row=db.prepare(`SELECT expires_ms,lease_until_ms FROM instruction_commands WHERE learner_id=? AND session_id=?
+    AND teaching_key=? AND lease_token=? AND state='pending' AND expires_ms>? AND lease_until_ms>?`)
+    .get(learner,key.resourceId,key.clientRequestId,token,now,now);
+  if (!row) throw new IdempotencyError('STALE_LEASE');
+  return {until:Number(row.lease_until_ms),expiry:Number(row.expires_ms)};
+}
+
 /** Must run inside a short write transaction. Resource ownership precedes every ledger lookup. */
 export function reserveInTransaction<T>(db: StudentDatabase, context: AuthorizedLearnerContext,
   config: LedgerConfig, rawKey: LedgerKey, payload: unknown, nowMs: number,
-  validateResponse: ResponseValidator<T>): Reservation<T> {
+  validateResponse: ResponseValidator<T>, privateLease?:string): Reservation<T> {
   if (!db.isTransaction) throw new IdempotencyError('INVALID_REQUEST');
   configValid(config); currentTime(nowMs, config);
-  const key = validatedKey(rawKey);
+  const key = validatedKey(rawKey,privateLease);
   const learnerId = ownedResource(db, context, key);
+  const pair=privateLease ? pairedLease(db,learnerId,key,privateLease,nowMs) : undefined;
+  const until=pair?.until ?? nowMs+config.leaseMs;
+  const expiry=pair?.expiry ?? nowMs+config.retryWindowMs;
   const mac = payloadMac(config, key, payload);
   const row = db.prepare(`SELECT *
     FROM idempotency_ledger WHERE learner_id = ? AND operation = ? AND resource_id = ? AND client_request_id = ?`)
@@ -138,15 +149,17 @@ export function reserveInTransaction<T>(db: StudentDatabase, context: Authorized
       return { kind: 'replay', status: row.response_status, response: parsed,
         ...(unrestricted ? { unrestrictedEpoch: row.teaching_epoch as number } : {}) };
     }
-    if (row.state !== 'pending' || !Number.isSafeInteger(row.lease_until_ms)) {
+    if (row.state !== 'pending' || typeof row.lease_token !== 'string' || !UUID.test(row.lease_token) || !Number.isSafeInteger(row.lease_until_ms)) {
       throw new IdempotencyError('CORRUPT_RESPONSE');
     }
     if (Number(row.lease_until_ms) > nowMs) return { kind: 'busy' };
     const leaseToken = randomUUID();
-    db.prepare(`UPDATE idempotency_ledger SET lease_token = ?, lease_until_ms = ?, updated_at_ms = ?
-      WHERE learner_id = ? AND operation = ? AND resource_id = ? AND client_request_id = ? AND state = 'pending'`)
-      .run(leaseToken, nowMs + config.leaseMs, nowMs,
-        learnerId, key.operation, key.resourceId, key.clientRequestId);
+    const changed=db.prepare(`UPDATE idempotency_ledger SET lease_token = ?, lease_until_ms = ?, updated_at_ms = ?
+      WHERE learner_id = ? AND operation = ? AND resource_id = ? AND client_request_id = ? AND state = 'pending'
+        AND lease_token=? AND lease_until_ms<=? AND expires_at_ms>?`)
+      .run(leaseToken, until, nowMs, learnerId, key.operation, key.resourceId, key.clientRequestId,
+        row.lease_token,nowMs,nowMs);
+    if (changed.changes!==1) throw new IdempotencyError('STALE_LEASE');
     return { kind: 'reserved', leaseToken };
   }
   const leaseToken = randomUUID();
@@ -154,19 +167,20 @@ export function reserveInTransaction<T>(db: StudentDatabase, context: Authorized
     payload_mac, state, lease_token, lease_until_ms, response_status, response_json,
     created_at_ms, updated_at_ms, expires_at_ms)
     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, ?, ?, ?)`).run(learnerId, key.operation,
-    key.resourceId, key.clientRequestId, mac, leaseToken, nowMs + config.leaseMs,
-    nowMs, nowMs, nowMs + config.retryWindowMs);
+    key.resourceId, key.clientRequestId, mac, leaseToken, until,
+    nowMs, nowMs, expiry);
   return { kind: 'reserved', leaseToken };
 }
 
 export function finishInTransaction<T>(db: StudentDatabase, context: AuthorizedLearnerContext,
   config: LedgerConfig, rawKey: LedgerKey, leaseToken: string, nowMs: number,
   status: number, response: T, validateResponse: ResponseValidator<T>,
-  teaching?: { epoch: number; unrestricted: boolean }): void {
+  teaching?: { epoch: number; unrestricted: boolean }, privateLease?:string): void {
   if (!db.isTransaction) throw new IdempotencyError('INVALID_REQUEST');
   configValid(config); currentTime(nowMs, config);
-  const key = validatedKey(rawKey);
+  const key = validatedKey(rawKey,privateLease);
   const learnerId = ownedResource(db, context, key);
+  if (privateLease) pairedLease(db,learnerId,key,privateLease,nowMs);
   if (!UUID.test(leaseToken) || !Number.isInteger(status) || status < 200 || status > 599
     || !validateResponse(response)) throw new IdempotencyError('INVALID_REQUEST');
   const json = JSON.stringify(response);

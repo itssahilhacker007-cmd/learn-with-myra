@@ -1,3 +1,4 @@
+import { recordQuestionExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { GetQuestionResponse, QuestionDelivery, QuestionId, QuestionIssueId, StudentAnswer, SubjectId,
   ObjectiveId } from '../../shared/education/contracts.v1';
@@ -137,6 +138,7 @@ export function issueQuestion(db: StudentDatabase, context: AuthorizedLearnerCon
     if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) throw new QuestionError('INVALID_QUESTION');
     db.prepare("UPDATE question_issues SET state = 'expired' WHERE learner_id = ? AND session_id = ? AND state = 'issued' AND expires_at_ms <= ?")
       .run(learnerId, sessionId, nowMs);
+    recordQuestionExposure(db,catalog.index,learnerId,entry.delivery.objectiveId,questionId,nowMs);
     const existing = db.prepare("SELECT 1 FROM question_issues WHERE learner_id = ? AND session_id = ? AND state = 'issued'")
       .get(learnerId, sessionId);
     if (existing) throw new QuestionError('ISSUE_OUTSTANDING');
@@ -153,9 +155,15 @@ export function issueQuestion(db: StudentDatabase, context: AuthorizedLearnerCon
 export function getOrIssueQuestion(db: StudentDatabase, context: AuthorizedLearnerContext,
   catalog: QuestionCatalog, sessionId: string, objectiveId: ObjectiveId | undefined,
   assessmentRuleVersion: string, nowMs: number, ttlMs: number): GetQuestionResponse {
-  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 86_400_000
+  return writeTransaction(db, () => getOrIssueQuestionInTransaction(db,context,catalog,sessionId,objectiveId,
+    assessmentRuleVersion,nowMs,ttlMs));
+}
+
+export function getOrIssueQuestionInTransaction(db:StudentDatabase,context:AuthorizedLearnerContext,
+  catalog:QuestionCatalog,sessionId:string,objectiveId:ObjectiveId|undefined,assessmentRuleVersion:string,
+  nowMs:number,ttlMs:number):GetQuestionResponse {
+  if (!db.isTransaction || !Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 86_400_000
     || !Number.isSafeInteger(nowMs) || nowMs < 0) throw new QuestionError('INVALID_QUESTION');
-  return writeTransaction(db, () => {
     const learnerId = requireAuthorizedLearner(db, context);
     const index = catalog.index;
     const session = requireActiveCurriculumSession(db, context, sessionId, index, nowMs);
@@ -190,6 +198,7 @@ export function getOrIssueQuestion(db: StudentDatabase, context: AuthorizedLearn
       }
       index.scope({ subjectId: entry.subjectId, chapterId: session.chapterId,
         topicId: session.topicId, objectiveId: issue.objectiveId });
+      recordQuestionExposure(db,index,learnerId,entry.delivery.objectiveId,issue.questionId,nowMs);
       return { ...entry.delivery, questionIssueId: issue.issueId as QuestionIssueId };
     }
     const eligible = catalog.list().filter((entry) => {
@@ -215,8 +224,8 @@ export function getOrIssueQuestion(db: StudentDatabase, context: AuthorizedLearn
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`).run(issueId, learnerId, sessionId,
       selected.delivery.questionId, selected.delivery.objectiveId, selected.delivery.answerKind,
       index.digest, selected.assessmentRuleVersion, nowMs, expiresAtMs);
+    recordQuestionExposure(db,index,learnerId,selected.delivery.objectiveId,selected.delivery.questionId,nowMs);
     return { ...selected.delivery, questionIssueId: issueId };
-  });
 }
 
 /** Never substitute a newer issue of the same question for the supplied identity. */

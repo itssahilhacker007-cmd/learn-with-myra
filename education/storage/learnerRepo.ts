@@ -92,7 +92,10 @@ export function exportAuthorizedLearner(db: StudentDatabase, context: Authorized
       .all(profile.learnerId),
     activityCompletions: db.prepare('SELECT run_id, completed_at_ms, activity_rule_version, score_earned, score_possible, progress_revision FROM activity_completions WHERE learner_id = ? ORDER BY completed_at_ms, run_id')
       .all(profile.learnerId),
-    retryResults: db.prepare('SELECT operation, resource_id, client_request_id, state, response_status, response_json, created_at_ms, expires_at_ms FROM idempotency_ledger WHERE learner_id = ? ORDER BY created_at_ms, operation, resource_id')
+    instruction: db.prepare('SELECT session_id,target_objective,stage,revision FROM instruction_sessions WHERE learner_id=? ORDER BY session_id').all(profile.learnerId),
+    exposures: db.prepare('SELECT objective_key,digest_key,family_key FROM instruction_exposures WHERE learner_id=? ORDER BY objective_key,digest_key,family_key').all(profile.learnerId),
+    checks: db.prepare('SELECT session_id,issue_id,final_origin FROM instruction_checks WHERE learner_id=? ORDER BY session_id,issue_id').all(profile.learnerId),
+    retryResults: db.prepare("SELECT operation, resource_id, client_request_id, state, response_status, response_json, created_at_ms, expires_at_ms FROM idempotency_ledger WHERE learner_id = ? AND client_request_id NOT GLOB 'instr:*' ORDER BY created_at_ms, operation, resource_id")
       .all(profile.learnerId),
   };
 }
