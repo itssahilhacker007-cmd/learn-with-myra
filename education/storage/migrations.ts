@@ -1,3 +1,4 @@
+import { INSTRUCTION_SCHEMA_V5 } from './instructionSchema';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_V1_SQL } from './schema';
@@ -137,6 +138,7 @@ CREATE TRIGGER terminal_teaching_owner_update_target BEFORE UPDATE ON learners
     WHERE l.rowid <> OLD.rowid AND (l.learner_id = NEW.learner_id OR l.rowid = NEW.rowid)
       AND i.operation = 'teaching_message' AND i.state <> 'pending')
   BEGIN SELECT RAISE(ABORT, 'immutable teaching owner'); END;` },
+  { version: 5, sql: INSTRUCTION_SCHEMA_V5 },
 ];
 
 export class MigrationError extends Error {
