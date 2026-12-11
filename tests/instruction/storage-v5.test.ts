@@ -16,6 +16,10 @@ import { AssessmentCatalog } from '../../education/assessment/catalog';
 import type { BackendTeachingContext } from '../../education/curriculum/types';
 import { CurriculumIndex } from '../../education/curriculum/index';
 import { loadSyntheticPackage } from '../../education/curriculum/ingest';
+import { authorizeSyntheticProgressEvent, applySyntheticProgressEvent, getOwnedProgress } from '../../education/storage/progressRepo';
+import { assessmentProtectionSnapshot } from '../../education/storage/assessmentProtection';
+import { authorizeSyntheticActivityOutcome } from '../../education/storage/activityRepo';
+import { syntheticActivityCatalog, ACTIVITY_REQUEST } from '../../fixtures/education/learning-services.synthetic';
 import { TurnRegistry } from '../../education/voice/turnRegistry';
 import { applyInstruction } from '../../education/instruction/checkRepo';
 import { failLease, reserveCommand, type Environment, type InstructionRequest } from '../../education/instruction/commandRepo';
@@ -343,4 +347,191 @@ test('mismatched attempt sequence from another genuine event cannot consume a bo
   }),/invalid instruction outcome/);
   assert.equal(state(e).revision,2);
   run(e,r,{type:'consume'});assert.equal(state(e).revision,3);
+}));
+
+const historyScope = {subjectId:'demo:subject:history',chapterId:'demo:chapter:event-cards',
+  topicId:'demo:topic:event-cards-order', objectiveId:'demo:objective:order-cards', requestedLanguage:'en'} as const;
+
+function advanceProgress(e:Environment, sessionId=e.sessionId, history=false) {
+  const expectedRevision=getOwnedProgress(e.db,e.owner,e.index.digest).revision;
+  const event=authorizeSyntheticProgressEvent(e.db,e.owner,{sessionId,occurredAtMs:e.now,expectedRevision,
+    nextState:'in_progress',subjectId:history?historyScope.subjectId:'demo:subject:science',
+    objectiveId:history?historyScope.objectiveId:objective});
+  return applySyntheticProgressEvent(e.db,e.owner,e.index,event);
+}
+
+function historyIssue(e:Environment) {
+  const session=createLearningSession(e.db,e.owner,e.index,historyScope,1000,300000);
+  const service=assessment(e);
+  const question=service.issueOrRecover(e.owner,session.sessionId,historyScope.objectiveId,e.now,10000);
+  return () => service.submit(e.owner,session.sessionId,{questionId:question.questionId,questionIssueId:question.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'arrangement',itemIds:['before','after']}});
+}
+
+test('R2 export projects educational records while preserving exact public and private teaching ledger bodies',()=>fixture(async(e,_dir,_key,other)=>{
+  begin(e);
+  const service=new LearningService(e.db,config,()=>e.now);
+  const check=issue(e); assert.ok(check.kind==='issue');
+  const answer={questionId:check.question.questionId,questionIssueId:check.question.questionIssueId as `issue:${string}`,
+    clientRequestId:randomUUID(),answer:{kind:'choice' as const,optionId:'marked-side'}};
+  assert.equal(assessment(e).submit(e.owner,e.sessionId,answer).kind,'graded');
+  run(e,next(e,'continue'),{type:'consume'});
+  advanceProgress(e);
+  const activities=syntheticActivityCatalog(e.index);
+  const activity=service.startAuthorizedActivity(e.owner,activities,e.sessionId,'demo:activity:lamp-marks');
+  const outcome=authorizeSyntheticActivityOutcome(e.db,e.owner,activities,activity.activityRunId,ACTIVITY_REQUEST,
+    {completion:'complete',feedback:'private fixture activity feedback R2',remainingQuestionIds:[],score:{earned:1,possible:1}},e.now);
+  service.recordActivityCompletion(e.owner,activities,activity.activityRunId,ACTIVITY_REQUEST,outcome);
+
+  const tagged=(explanation:string)=>({async teach(input:{backend:BackendTeachingContext}){
+    const result=await teacher.teach(input);
+    return {response:{...result.response,explanation}};
+  }});
+  const explanations=['R2-public-teaching-body','R2-explicit-teaching-body','R2-private-instruction-body'];
+  const message={purpose:'explain',scope:'in_scope',objectiveId:objective,studentMessage:'R2-raw-public-message'} as const;
+  const retryId=randomUUID();
+  const publicCall=()=>service.handleTeachingMessage(e.owner,e.index,tagged(explanations[0]),e.sessionId,retryId,
+    message,{...policy,activityCandidates:[],assetCandidates:[]});
+  const original=await publicCall();
+  await service.handleExplicitTeachingAction(e.owner,e.index,tagged(explanations[1]),e.sessionId,message,
+    {...policy,activityCandidates:[],assetCandidates:[]});
+  const cmd=next(e,'explain');
+  await generate(e,cmd,tagged(explanations[2]));
+  const ledger=()=>e.db.prepare("SELECT * FROM idempotency_ledger WHERE operation='teaching_message' ORDER BY client_request_id").all();
+  const before=ledger();
+  assert.deepEqual(before.map(row=>JSON.parse(String(row.response_json)).explanation).sort(),[...explanations].sort());
+  const exported=exportAuthorizedLearner(e.db,e.owner);
+  const json=JSON.stringify(exported);
+  const foreign=e.db.prepare('SELECT session_id FROM learning_sessions WHERE learner_id=? LIMIT 1').get(other)!;
+  for(const forbidden of [...explanations,message.studentMessage,'synthetic private reply','private fixture activity feedback R2',
+    answer.answer.optionId,String(foreign.session_id),...before.flatMap(row=>[String(row.payload_mac),String(row.client_request_id)])])
+    assert.equal(json.includes(forbidden),false,forbidden);
+  assert.doesNotMatch(json,/response_json|lease_token|payload_mac|protectedAnswer|instr:/);
+  assert.ok(exported.progress.some(row=>row.objective_id===objective));
+  assert.equal(exported.assessmentAttempts[0].issue_id,answer.questionIssueId);
+  assert.equal(exported.activityCompletions[0].score_earned,1);
+  assert.equal(exported.checks[0].final_origin,'legacy_independence_unknown');
+  assert.equal(exported.instruction[0].revision,4);
+  assert.ok(exported.exposures.length>0);
+  assert.deepEqual(await publicCall(),original);
+  assert.deepEqual(ledger(),before);
+}));
+
+for(const change of ['other progress','same-state target revision','assessment sequence','target exposure','other protection'] as const) {
+  test('R2 scoped generated finalization: '+change,()=>fixture(async e=>{
+    // The worked material has a known family so a subsequent new family is observable.
+    run(e,request('start',0,null),{type:'material',material:'demo:instruction:worked',alternate:false});
+    if(change==='same-state target revision') advanceProgress(e);
+    if(change==='assessment sequence'){
+      const q=assessment(e).issueOrRecover(e.owner,e.sessionId,objective,e.now,10000);
+      assessment(e).submit(e.owner,e.sessionId,{questionId:q.questionId,questionIssueId:q.questionIssueId,
+        clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'marked-side'}});
+    }
+    const epoch=()=>assessmentProtectionSnapshot(e.db,e.owner,e.now);
+    const startEpoch=epoch();
+    let calls=0;
+    const mock={async teach(input:{backend:BackendTeachingContext}){
+      calls++;
+      assert.equal(e.db.isTransaction,false);
+      if(change==='other progress'){
+        const b=createLearningSession(e.db,e.owner,e.index,historyScope,1000,300000);
+        advanceProgress(e,b.sessionId,true);
+      } else if(change==='same-state target revision') advanceProgress(e);
+      else if(change==='assessment sequence'){
+        // Isolate the evidence dependency from the epoch: normal issuance itself increments the epoch.
+        const updated=e.db.prepare('UPDATE assessment_attempt_order SET sequence=sequence+10').run();
+        assert.equal(updated.changes,1);
+      } else if(change==='target exposure') writeTransaction(e.db,()=>recordExposure(e.db,e.owner.learnerId,objective,e.index.digest,['demo:exposure:procedure'],e.now));
+      else historyIssue(e)();
+      return teacher.teach(input);
+    }};
+    const cmd=next(e,'explain');
+    if(change==='other progress'){
+      const completed=await generate(e,cmd,mock);
+      assert.deepEqual(await generate(e,cmd,mock),completed);
+      assert.equal(state(e).revision,2);
+    } else {
+      await assert.rejects(generate(e,cmd,mock));
+      assert.equal(state(e).revision,1);
+      assert.equal(e.db.prepare("SELECT count(*) AS n FROM idempotency_ledger WHERE client_request_id GLOB 'instr:*' AND state='completed'").get()?.n,0);
+    }
+    if(change==='other protection'){assert.ok(epoch().epoch>startEpoch.epoch);assert.equal(epoch().activeIds.length,0);}
+    else assert.deepEqual(epoch(),startEpoch);
+    assert.equal(calls,1);
+  }));
+}
+
+for(const withheld of ['expiry','protection'] as const) {
+  test('R2 lost delivery after writer process exit: '+withheld,()=>fixture(async(e,dir,binding)=>{
+    run(e,request('start',0,null),{type:'material',material:'demo:instruction:worked',alternate:false});
+    const command=next(e,'explain');
+    e.db.close();
+    const child=fork(fileURLToPath(new URL('./restart-writer.ts',import.meta.url)),
+      [dir,binding,e.sessionId,command.requestId,command.step!],{execArgv:['--import','tsx'],stdio:['ignore','ignore','inherit','ipc']});
+    await new Promise<void>((resolve,reject)=>{
+      child.once('error',reject);
+      child.once('exit',(code)=>code===0?resolve():reject(Error('Writer failed '+code)));
+    });
+    const fresh=reopen(e,dir,binding);
+    try {
+      fresh.now+=100;
+      const persisted=()=>({
+        ledger:fresh.db.prepare("SELECT * FROM idempotency_ledger WHERE learner_id=? AND operation='teaching_message'").all(fresh.owner.learnerId),
+        commands:fresh.db.prepare('SELECT * FROM instruction_commands WHERE session_id=? ORDER BY result_revision').all(fresh.sessionId),
+        exposures:fresh.db.prepare('SELECT * FROM instruction_exposures WHERE learner_id=? ORDER BY family_key').all(fresh.owner.learnerId),
+        state:fresh.db.prepare('SELECT * FROM instruction_sessions WHERE session_id=?').get(fresh.sessionId)!,
+      });
+      const before=persisted();
+      assert.equal(before.ledger.length,1);assert.equal(before.commands.length,2);
+      const ledger=before.ledger[0],terminal=before.commands[1];
+      const original=JSON.parse(String(ledger.response_json));
+      assert.equal(original.explanation,'R2 durable lost response');
+      assert.equal(before.state.revision,2);assert.equal(before.state.step_id,terminal.result_step);
+      assert.notEqual(before.state.step_id,command.step);
+      assert.equal(ledger.client_request_id,terminal.teaching_key);
+      assert.equal(terminal.request_id,command.requestId);
+      assert.equal(ledger.state,'completed');assert.equal(terminal.state,'completed');
+      assert.equal(terminal.delivery_epoch,ledger.teaching_epoch);
+      assert.equal(terminal.delivery_class,'unrestricted');assert.equal(ledger.teaching_unrestricted,1);
+      assert.equal(terminal.expires_ms,61500);assert.equal(ledger.expires_at_ms,61500);
+      assert.deepEqual(before.exposures.map(x=>x.family_key),['demo:exposure:facing','unknown']);
+      const registry=new TurnRegistry(()=>fresh.now);
+      let registrations=0,generations=0;
+      registry.record=()=>{registrations++;};
+      const neverTeach={async teach(){generations++;throw Error('replay invoked inference');}};
+      assert.deepEqual(state(fresh),{revision:2,stepId:terminal.result_step,display:{kind:'teaching',response:original}});
+      assert.deepEqual(await generate(fresh,command,neverTeach,registry),original);
+      assert.deepEqual(persisted(),before);
+      if(withheld==='expiry'){
+        fresh.now=61500;
+        assert.deepEqual(state(fresh).display,{kind:'notice',reason:'result_expired'});
+      } else {
+        const finish=historyIssue(fresh);
+        assert.deepEqual(state(fresh).display,{kind:'notice',reason:'protected_hold'});
+        finish();
+        assert.deepEqual(state(fresh).display,{kind:'notice',reason:'protected_hold'});
+      }
+      await assert.rejects(generate(fresh,command,neverTeach,registry));
+      assert.equal(registrations,0);assert.equal(generations,0);
+      assert.equal(registry.get(original.turnId,fresh.owner.learnerId,fresh.sessionId),undefined);
+      assert.deepEqual(persisted().ledger,before.ledger);assert.deepEqual(persisted().commands,before.commands);
+    }finally{fresh.db.close();}
+  }));
+}
+
+test('R2 retry receipt bound is explicit and leaves all replay records intact',()=>fixture(async e=>{
+  const service=new LearningService(e.db,config,()=>e.now);
+  assert.equal(exportAuthorizedLearner(e.db,e.owner).retryResultsTruncated,false);
+  for(let i=0;i<257;i++){
+    e.now++;
+    await service.handleTeachingMessage(e.owner,e.index,teacher,e.sessionId,randomUUID(),
+      {scope:'in_scope',purpose:'explain',studentMessage:'R2 synthetic receipt'},
+      {...policy,assetCandidates:[],activityCandidates:[]});
+  }
+  const exported=exportAuthorizedLearner(e.db,e.owner);
+  assert.equal(exported.retryResults.length,256);
+  assert.equal(exported.retryResultsTruncated,true);
+  assert.equal(exported.retryResults[0].created_at_ms,e.now);
+  assert.equal(exported.retryResults[255].created_at_ms,e.now-255);
+  assert.equal(e.db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n,257);
 }));

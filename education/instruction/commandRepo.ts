@@ -3,12 +3,12 @@ import { canonicalPayload, type LedgerConfig } from '../storage/idempotencyRepo'
 import type { CurriculumIndex } from '../curriculum/index';
 import type { StudentDatabase } from '../storage/sqlite';
 import type { AuthorizedLearnerContext } from '../storage/identity';
-import type { ObjectiveId } from '../../shared/education/contracts.v1';
+import type { ObjectiveId, QuestionId } from '../../shared/education/contracts.v1';
 import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
 import { instructionalSession } from './scope';
-import { readObjectiveEvidence } from './evidence';
+import { readObjectiveEvidenceSnapshot } from './evidence';
 import { currentInstruction, recoverResult, uuidPattern, type Locator, type Stage } from './stateRepo';
-import { contentSeal } from './exposureRepo';
+import { contentSeal, materialSeal, pinnedQuestion } from './exposureRepo';
 
 export interface InstructionRequest {
   requestId:string; revision:number; step:string|null; objective:ObjectiveId;
@@ -25,18 +25,29 @@ function mac(secret:Uint8Array,domain:string,values:unknown[]) {
   if (secret.byteLength<32) throw Error('Missing instruction key');
   return createHmac('sha256',secret).update(canonicalPayload([domain,...values])).digest('hex');
 }
-function dependencies(e:Environment, request:InstructionRequest, learner:string) {
+function dependencies(e:Environment, request:InstructionRequest, learner:string, selection?:unknown) {
   const {db,owner,index,sessionId,now}=e;
-  const evidence=readObjectiveEvidence(db,owner,index,sessionId,request.objective,now);
-  const sequences=db.prepare(`SELECT q.question_id,max(o.sequence) AS seq FROM assessment_attempts a
-    JOIN assessment_attempt_order o USING(attempt_id) JOIN question_issues q USING(learner_id,session_id,issue_id)
-    WHERE a.learner_id=? AND q.objective_id=? AND q.curriculum_digest=? AND a.assessment_rule_version=?
-    AND q.assessment_rule_version=a.assessment_rule_version GROUP BY q.question_id ORDER BY seq DESC LIMIT 5`)
-    .all(learner,request.objective,index.digest,evidence.ruleVersion);
-  const exposures=db.prepare(`SELECT objective_key,family_key FROM instruction_exposures WHERE learner_id=? AND
-    ((objective_key=? AND digest_key=?) OR objective_key='*') ORDER BY objective_key,family_key`).all(learner,request.objective,index.digest);
-  const revision=db.prepare('SELECT revision FROM learner_revisions WHERE learner_id=?').get(learner)?.revision??0;
-  return contentSeal('dependencies',[index.digest,index.publicationId,evidence,sequences,exposures,revision,assessmentProtectionSnapshot(db,owner,now)]);
+  const objectives=new Set([request.objective]);
+  let selectedSeal: string | null = null;
+  // Only the synchronous backend action selects an external definition.
+  if (selection && typeof selection==='object' && 'type' in selection) {
+    if (selection.type==='material' && 'material' in selection) {
+      const material=index.instruction()?.materials.find(m=>m.id===selection.material);
+      if (!material) throw Error('Material unavailable');
+      objectives.add(material.scope.objectiveId);
+      selectedSeal=materialSeal(index,material);
+    } else if (selection.type==='issue' && 'question' in selection) {
+      selectedSeal=contentSeal('question',pinnedQuestion(index,selection.question as QuestionId));
+    }
+  }
+  const scopes=Array.from(objectives, objective=>{
+    const snapshot=readObjectiveEvidenceSnapshot(db,owner,index,sessionId,objective,now);
+    const exposures=db.prepare(`SELECT objective_key,family_key FROM instruction_exposures WHERE learner_id=? AND
+      ((objective_key=? AND digest_key=?) OR objective_key='*') ORDER BY objective_key,family_key`).all(learner,objective,index.digest);
+    return {snapshot,exposures};
+  });
+  return contentSeal('dependencies',[learner,sessionId,index.packageId,index.contentVersion,index.digest,index.publicationId,
+    request.revision,request.step,scopes,selectedSeal,assessmentProtectionSnapshot(db,owner,now)]);
 }
 function checkStep(e:Environment,r:InstructionRequest) {
   const state=currentInstruction(e.db,e.owner,e.index,e.sessionId,e.now);
@@ -68,7 +79,7 @@ export function reserveCommand(e:Environment, config:LedgerConfig, r:Instruction
       .get(learner,sessionId,now);
     if (!issue || protection.activeIds.length!==1 || protection.activeIds[0]!=='issue:'+issue.issue_id) throw Error('BUSY');
   }
-  const deps=mac(config.secret,'instruction-dependencies-v1',[dependencies(e,r,learner),policySeal]);
+  const deps=mac(config.secret,'instruction-dependencies-v1',[dependencies(e,r,learner,generated ? undefined : payload),policySeal]);
   const token=randomUUID();
   const teachingKey=existing ? existing.teaching_key as string|null : generated ? 'instr:'+randomUUID() : null;
   const expiry=existing?Number(existing.expires_ms):now+60000;
