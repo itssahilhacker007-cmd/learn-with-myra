@@ -38,3 +38,10 @@ test('catalog selections follow returned relationships and Back walks each paren
   assert.deepEqual(catalogParent(chapter), selected);
   assert.deepEqual(catalogParent(selected), { level: 'catalog' });
 });
+
+test('Practice requires establishment and allows return to classroom', () => {
+  assert.equal(selectDestination('Subjects', 'Practice'), 'Subjects');
+  assert.equal(selectDestination('Classroom', 'Practice', true), 'Practice');
+  assert.equal(selectDestination('Practice', 'Classroom', true), 'Classroom');
+  assert.equal(isAvailable('Activities', true), false);
+});

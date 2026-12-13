@@ -124,3 +124,25 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .student-shell .exchange > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .student-shell .returned-hint { background: var(--hint); padding: 12px; border-radius: 8px; }
+
+.student-shell .practice, .student-shell .practice-card, .student-shell .practice form {
+  display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
+}
+.student-shell .practice-card {
+  width: min(100%, 760px); padding: clamp(14px, 3vw, 28px); background: #fffefa;
+  border: 1px solid var(--border); border-radius: 16px;
+}
+.student-shell .practice button { justify-self: start; }
+.student-shell .practice :is(button:disabled, button[aria-disabled=true]) { cursor: default; background: var(--border); color: var(--ink); }
+.student-shell .practice fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.student-shell .practice .answer-option {
+  display: flex; align-items: center; gap: 12px; min-height: 48px; margin-top: 8px;
+  padding: 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
+}
+.student-shell .answer-option:has(:checked) { border-color: var(--action); background: #e5f3ed; }
+.student-shell .answer-option input { width: 20px; height: 20px; flex: none; accent-color: var(--action); }
+.student-shell .practice :is(textarea, select) { display: block; width: 100%; min-height: 44px; padding: 10px; font: inherit; color: inherit; }
+.student-shell .practice li { padding: 8px; }
+.student-shell .practice li div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.student-shell .practice-feedback, .student-shell .practice [role=alert] { padding: 16px; background: var(--hint); border-radius: 12px; }
+.student-shell .practice :is(h2, .practice-feedback p) { white-space: pre-wrap; }

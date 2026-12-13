@@ -1,5 +1,6 @@
 import type { Concept, RequestTeachingResponse, SessionId, TopicId } from '../../../shared/education/contracts.v1';
 import { type EducationClient, type TeachingInput, TeachingError } from '../api/educationClient';
+import { assessmentActions, type AssessmentState } from '../practice/assessmentState';
 import type { SessionState } from './sessionState';
 
 import { conversationActions, type ConversationState } from './conversationState';
@@ -20,13 +21,14 @@ export function canExplain(status: TeachingState['status']) {
   return ['idle', 'delivered', 'local', 'rejected'].includes(status);
 }
 
-export type ClassroomOperation = TeachingState | ConversationState;
+export type ClassroomOperation = TeachingState | ConversationState | AssessmentState;
 
 export function canStartOperation(state: ClassroomOperation) {
+  if (state.status === 'assessment') return state.phase === 'graded';
   return state.status === 'message' ? ['local', 'rejected', 'delivered'].includes(state.outcome) : canExplain(state.status);
 }
 
-export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'teach'> & Partial<Pick<EducationClient, 'message'>>) {
+export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'teach'> & Partial<Pick<EducationClient, 'message' | 'question' | 'answer'>>) {
   const lifetime = new AbortController();
   const listeners = new Set<() => void>();
   let state: ClassroomOperation = { status: 'idle' };
@@ -39,7 +41,11 @@ export function createTeachingOwner(classroom: Established, client: Pick<Educati
   }
   const conversation = client.message && conversationActions(classroom.session, { message: client.message }, lifetime.signal,
     () => canStartOperation(state), () => state.status === 'message' ? state : undefined, publish);
+  const practice = client.question && client.answer && assessmentActions(classroom,
+    { question: client.question, answer: client.answer }, lifetime.signal, () => canStartOperation(state),
+    () => state.status === 'assessment' ? state : undefined, publish);
   return {
+    practice,
     conversation,
     classroom,
     snapshot: () => state,

@@ -66,7 +66,8 @@ export function TeachingResult({ state }: { state: TeachingState }) {
   return <p role="alert">{hint && requested + ' '}{'contentUnavailable' in state && state.contentUnavailable && 'Teaching content is unavailable. '}{messages[state.status]}</p>;
 }
 
-export function Classroom({ state, teacher, back, teaching }: {
+export function Classroom({ state, teacher, back, teaching, practice }: {
+  practice?: () => void;
   state: Extract<SessionState, { status: 'established' }>; teaching?: ReturnType<typeof createTeachingOwner>; teacher: React.ReactNode; back: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -98,9 +99,11 @@ export function Classroom({ state, teacher, back, teaching }: {
         <button type="button" className="secondary" disabled={!selected || !available}
           onClick={() => selected && teaching?.start(selected.conceptId, level)}>Get a hint</button>
       </div> : <p>No concepts are listed for explanation.</p>}
-      {result.status !== 'message' && <TeachingResult state={result}/>}
+      {result.status !== 'message' && result.status !== 'assessment' && <TeachingResult state={result}/>}
 
     </section></div>
+    {result.status === 'assessment' && !available && <p role="status">{result.phase === 'inactive'
+      ? 'This session is inactive.' : 'Classroom guidance is paused. Return to Practice to view your question or submission status.'}</p>}
     <section className="conversation"><h2>Ask MISS. MYRA</h2>
       <form onSubmit={event => {
         event.preventDefault();
@@ -119,7 +122,7 @@ export function Classroom({ state, teacher, back, teaching }: {
       <li key={o.objectiveId}>{o.description}</li>)}</ul></section>}
     {!!detail.concepts.length && <section><h2>Concepts</h2><ul>{detail.concepts.map(c =>
       <li key={c.conceptId}>{c.label}</li>)}</ul></section>}
-    <section><h2>Learning tools</h2><div className="classroom-tools">{['Practice','Activities'].map(tool =>
-      <button key={tool} disabled type="button" className="secondary">{tool}</button>)}</div></section>
+    <section><h2>Learning tools</h2><div className="classroom-tools"><button type="button" className="secondary" onClick={practice} disabled={!practice || !teaching?.practice}>Practice</button>
+      <button disabled type="button" className="secondary">Activities</button></div></section>
   </section>;
 }

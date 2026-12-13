@@ -9,6 +9,7 @@ import type { EducationClient } from './api/educationClient';
 import { CatalogExplorer } from './catalog/CatalogExplorer';
 
 import { createTeachingOwner } from './classroom/teachingState';
+import { Practice } from './practice/Practice';
 import { Classroom } from './classroom/Classroom';
 import { createSessionOwner } from './classroom/sessionState';
 
@@ -106,10 +107,13 @@ export function StudentApp() {
           </section><TeacherFigure/></div>
           <section className="subject-section"><h2>Subject previews</h2><p>Explore the learning areas planned for your classroom.</p><SubjectCards/></section>
           <section><h2>Coming later</h2><div className="future-grid">
-            <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive practice is planned.</small></span></div>
+            <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive activities are planned.</small></span></div>
             <div><ChartNoAxesColumn aria-hidden="true"/><span><strong>My Progress</strong><small>Your learning record will appear here.</small></span></div>
           </div></section>
-        </> : page === 'Classroom' && established ? <Classroom teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
+        </> : page === 'Practice' && established ? (
+          teaching?.classroom === session ? <Practice owner={teaching} back={() => go('Classroom')}/> :
+            <p role="status">Connecting to the classroom…</p>
+        ) : page === 'Classroom' && established ? <Classroom practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
           setCatalogPage(session.context.page);
           setPage('Subjects');
         }}/> : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}
