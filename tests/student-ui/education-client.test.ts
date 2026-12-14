@@ -610,3 +610,74 @@ for (const end of ['abort', 'deadline', 'late']) {
     await assert.rejects(client.question(teachingSession, assessmentTopic, query, caller.signal), { kind: 'unconfirmed' });
   });
 }
+
+for (const operation of ['question', 'answer'] as const) {
+  for (const elapsed of [9999, 10000, 10001]) {
+    test('AP28 ' + operation + ' preparation at ' + elapsed + ' ms', async t => {
+      let now = 0;
+      t.mock.method(performance, 'now', () => now);
+      const filtered = { ...query, get objectiveId() { now = elapsed; return issued.objectiveId; } };
+      const encode = TextEncoder.prototype.encode;
+      t.mock.method(TextEncoder.prototype, 'encode', function(this: TextEncoder, input: string) {
+        now = elapsed;
+        return encode.call(this, input);
+      });
+      const timer = t.mock.method(globalThis, 'setTimeout');
+      const send = t.mock.method(globalThis, 'fetch', async () => ({
+        status: 200, json: async () => operation === 'question' ? issued : graded,
+      }));
+      const work = operation === 'question'
+        ? client.question(teachingSession, assessmentTopic, filtered, lifetime)
+        : client.answer(teachingSession, assessmentTopic, issued, submission, lifetime);
+      if (elapsed < 10000) {
+        assert.deepEqual(await work, operation === 'question' ? issued : graded);
+        assert.equal(send.mock.callCount(), 1);
+        assert.equal(timer.mock.calls[0].arguments[1], 1);
+      } else {
+        await assert.rejects(work, { kind: 'local' });
+        assert.equal(send.mock.callCount(), 0);
+        assert.equal(timer.mock.callCount(), 0);
+      }
+    });
+  }
+
+  test('AP28 ' + operation + ' checks expiry again after timer setup', async t => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const schedule = setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number) => {
+      now = 10000;
+      return schedule(callback, delay);
+    });
+    const send = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError(); });
+    const work = operation === 'question'
+      ? client.question(teachingSession, assessmentTopic, query, lifetime)
+      : client.answer(teachingSession, assessmentTopic, issued, submission, lifetime);
+    await assert.rejects(work, { kind: 'local' });
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
+
+test('AP28 question validation shares the preparation and body budget', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const filtered = { ...query, get objectiveId() { now = 6000; return issued.objectiveId; } };
+  const send = t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => {
+    now += 3999;
+    return { ...issued, get prompt() { now += 1; return issued.prompt; } };
+  } }));
+  await assert.rejects(client.question(teachingSession, assessmentTopic, filtered, lifetime), { kind: 'unconfirmed' });
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('AP28 late error validation cannot grant clarification', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async () => ({ status: 422, json: async () => ({
+    error: { code: 'CONTENT_UNAVAILABLE', get message() {
+      now = 10000;
+      return 'Answer could not be graded. Please clarify and retry.';
+    } },
+  }) }));
+  await assert.rejects(client.answer(teachingSession, assessmentTopic, issued, submission, lifetime), { kind: 'unconfirmed' });
+});

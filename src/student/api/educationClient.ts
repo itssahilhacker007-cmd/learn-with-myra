@@ -362,27 +362,33 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
     }
   }
 
-  async function assessment<T>(session: StartSessionResponse, topic: GetTopicResponse, caller: AbortSignal,
+  async function assessment<T>(expires: number, session: StartSessionResponse, topic: GetTopicResponse, caller: AbortSignal,
     suffix: string, accept: (value: unknown) => value is T, body?: string, recovery?: MessageRecoveryClock): Promise<T> {
     if (!issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || topic.topicId !== session.topicId
       || (!recovery && session.state !== 'active') || caller.aborted || lifetime.aborted) throw new AssessmentError('local');
     const deadline = new AbortController();
     const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
-    const expires = performance.now() + 10_000;
-    const timer = setTimeout(() => deadline.abort(), 10_000);
     let status: number | undefined;
     const url = '/api/education/v1/sessions/' + session.sessionId + suffix;
     const init: RequestInit = { mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
       method: body ? 'POST' : 'GET', ...(body && { body }),
       headers: { 'x-myra-student-launch': capability, ...(body && { 'Content-Type': 'application/json' }) } };
+    const remaining = expires - performance.now();
+    if (remaining <= 0) throw new AssessmentError('local');
+    const timer = setTimeout(() => deadline.abort(), remaining);
     try {
       if (recovery && answerRemaining(recovery) <= 0) throw new AssessmentError('expired');
+      if (signal.aborted || performance.now() >= expires) throw new AssessmentError('local');
       const response = await fetch(url, init);
       status = response.status;
       const value: unknown = await response.json();
       const accepted = status === 200 && accept(value) ? value : undefined;
+      if (accepted === undefined) {
+        const failure = assessmentFailure(status, value, !!body);
+        if (signal.aborted || performance.now() >= expires) throw new AssessmentError('unconfirmed');
+        throw failure;
+      }
       if (signal.aborted || performance.now() >= expires) throw new AssessmentError('unconfirmed');
-      if (accepted === undefined) throw assessmentFailure(status, value, !!body);
       return accepted;
     } catch (error) {
       if (error instanceof AssessmentError) throw error;
@@ -397,24 +403,26 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
     async question(session: StartSessionResponse, topic: GetTopicResponse, input: GetQuestionRequest, caller: AbortSignal) {
+      const expires = performance.now() + 10_000;
       if (!record(input) || !keysWithin(input, ['sessionId', 'objectiveId']) || input.sessionId !== session.sessionId)
         throw new AssessmentError('local');
       const objective = input.objectiveId;
       if (objective !== undefined && (!id(objective, 'objective') || !topic.objectives.some(o =>
         o.topicId === session.topicId && o.objectiveId === objective))) throw new AssessmentError('local');
       const suffix = objective ? '/questions?objectiveId=' + encodeURIComponent(objective) : '/questions';
-      return assessment(session, topic, caller, suffix, (value): value is GetQuestionResponse =>
+      return assessment(expires, session, topic, caller, suffix, (value): value is GetQuestionResponse =>
         questionProjection(value, topic) && (!objective || value.objectiveId === objective));
     },
     async answer(session: StartSessionResponse, topic: GetTopicResponse, question: GetQuestionResponse,
       input: SubmitAnswerRequest, caller: AbortSignal, recovery?: MessageRecoveryClock & { body: string }) {
+      const expires = performance.now() + 10_000;
       if (!questionProjection(question, topic) || !canSubmitQuestion(question) || !record(input)
         || !keysWithin(input, ['questionId', 'questionIssueId', 'answer', 'clientRequestId'])
         || input.questionId !== question.questionId || input.questionIssueId !== question.questionIssueId
         || !uuid(input.clientRequestId) || !validAnswer(question, input.answer)) throw new AssessmentError('local');
       const body = JSON.stringify(input);
       if (new TextEncoder().encode(body).length > 8192 || (recovery && recovery.body !== body)) throw new AssessmentError('local');
-      return assessment(session, topic, caller, '/answers', (value): value is SubmitAnswerResponse =>
+      return assessment(expires, session, topic, caller, '/answers', (value): value is SubmitAnswerResponse =>
         grade(value, question), recovery?.body ?? body, recovery);
     },
     async teach(session: StartSessionResponse, input: TeachingInput, caller: AbortSignal): Promise<RequestTeachingResponse> {

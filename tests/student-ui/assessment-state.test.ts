@@ -282,3 +282,74 @@ test('recovery rejection cannot release a lost submission or start a new issue',
   assert.equal(state.submission, original.submission);
   assert.equal(transport.mock.callCount(), 3);
 });
+
+for (const outcome of ['grade', 'loss']) {
+  for (const elapsed of [9999, 10000, 10001]) {
+    test('AP28 combined answer preparation and body ' + outcome + ' at ' + elapsed + ' ms', async t => {
+      let now = 0;
+      t.mock.method(performance, 'now', () => now);
+      const owner = create();
+      t.after(() => owner.dispose());
+      const transport = t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/questions')
+        ? Response.json(question) : { status: 200, json: async () => {
+          now += elapsed - 6000;
+          if (outcome === 'loss') throw new TypeError();
+          return result;
+        } });
+      const actions = owner.practice!;
+      await actions.issue();
+      const q = ready(owner);
+      const encode = TextEncoder.prototype.encode;
+      t.mock.method(TextEncoder.prototype, 'encode', function(this: TextEncoder, input: string) {
+        now += 6000;
+        return encode.call(this, input);
+      });
+      const work = actions.submit(q, answer);
+      const original = owner.snapshot();
+      assert.ok(original.status === 'assessment' && original.phase === 'submitting');
+      await work;
+      const state = owner.snapshot();
+      assert.ok(state.status === 'assessment');
+      assert.equal(state.phase, elapsed >= 10000 ? 'unconfirmed' : outcome === 'loss' ? 'lost' : 'graded');
+      if (state.phase === 'unconfirmed' || state.phase === 'lost') {
+        assert.equal(state.submission, original.submission);
+        assert.equal(state.submission.started, 0);
+        if (state.phase === 'unconfirmed') await actions.retry();
+        await actions.submit(q, answer);
+        compete(owner);
+      }
+      assert.equal(transport.mock.callCount(), 2);
+    });
+  }
+}
+
+test('AP28 recovery preparation exhausts ten seconds inside the original 45 seconds', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const owner = create();
+  t.after(() => owner.dispose());
+  const transport = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/questions')) return Response.json(question);
+    throw new TypeError();
+  });
+  const actions = owner.practice!;
+  await actions.issue();
+  const q = ready(owner);
+  await actions.submit(q, answer);
+  const original = owner.snapshot();
+  assert.ok(original.status === 'assessment' && original.phase === 'lost');
+  now = 20000;
+  const encode = TextEncoder.prototype.encode;
+  t.mock.method(TextEncoder.prototype, 'encode', function(this: TextEncoder, input: string) {
+    now += 10000;
+    return encode.call(this, input);
+  });
+  await actions.retry();
+  const state = owner.snapshot();
+  assert.ok(state.status === 'assessment' && state.phase === 'closed');
+  assert.equal(state.submission, original.submission);
+  await actions.retry();
+  await actions.submit(q, answer);
+  compete(owner);
+  assert.equal(transport.mock.callCount(), 2);
+});
