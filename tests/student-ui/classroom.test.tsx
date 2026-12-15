@@ -82,3 +82,10 @@ test('one exchange shows the original message, exact recovery control and valida
   for (const part of ['Message delivered.', 'System-provided fallback guidance','Language fallback','&lt;reply&gt;','lang="mr"']) assert.ok(html.includes(part));
   assert.doesNotMatch(html, /private|Retry exact message/);
 });
+
+test('an Activities callback alone cannot enable unsupported classrooms', () => {
+  const html = renderToStaticMarkup(<Classroom back={noop} activities={noop} teacher={null}
+    state={{ status: 'established', context, session: { topicId: topic.topicId, requestedLanguage: 'en',
+      sessionId: 'session:00000000-0000-4000-8000-000000000001', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' } }}/>);
+  assert.match(html, /disabled=""[^>]*>Activities/);
+});

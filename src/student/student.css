@@ -196,3 +196,15 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 }
 .student-shell .learning-cards fieldset:disabled label { cursor: default; }
 .student-shell .learning-cards :focus-visible { outline: 3px solid #964810; outline-offset: 3px; }
+
+.student-shell .activity, .student-shell .activity :is(.activity-intro, .activity-result, .activity-confirm) {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; max-width: 46rem; overflow-wrap: anywhere;
+}
+.student-shell .activity :is(.activity-intro, .activity-result, .activity-confirm, p[role=alert]) {
+  background: #fffefa; border: 1px solid var(--border); padding: clamp(1rem, 3vw, 1.5rem); border-radius: 1rem;
+}
+.student-shell .activity :is(.activity-confirm, p[role=alert]) { background: var(--hint); }
+.student-shell .activity .activity-buttons { display: flex; gap: .75rem; flex-wrap: wrap; }
+.student-shell .activity > button, .student-shell .activity-intro button { justify-self: start; }
+.student-shell .activity .activity-buttons button:disabled { cursor: default; background: var(--border); color: var(--ink); }
+.student-shell .activity-result p { white-space: pre-wrap; }

@@ -1,4 +1,7 @@
-import type { GetQuestionRequest, GetQuestionResponse, StudentAnswer, SubmitAnswerRequest,
+import { lamp, selectRenderer, supportsLamp } from '../activities/gameRenderers';
+import type { Established } from '../classroom/teachingState';
+import type { StartActivityRequest, StartActivityResponse, CompleteActivityRequest, CompleteActivityResponse,
+  QuestionDelivery, GetQuestionRequest, GetQuestionResponse, StudentAnswer, SubmitAnswerRequest,
   SubmitAnswerResponse } from '../../../shared/education/contracts.v1';
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
   GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse,
@@ -192,6 +195,88 @@ function messageFailure(status: number, body: unknown) {
   return new MessageError(teachingFailure(status, body).kind);
 }
 
+export class ActivityError extends Error {
+  constructor(readonly kind: 'local' | 'size' | 'access' | 'media' | 'invalid' | 'missing' | 'inactive'
+    | 'completed' | 'conflict' | 'busy' | 'clarify' | 'definition' | 'service' | 'malformed' | 'lost'
+    | 'timeout' | 'cancelled' | 'expired' | 'interrupted') { super(kind); }
+}
+
+export interface CompletionClock extends MessageRecoveryClock {
+  readonly body: string;
+  readonly runId: StartActivityResponse['activityRunId'];
+}
+
+export function recoveryRemaining(clock: CompletionClock) {
+  return 40_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
+}
+
+function activityFailure(status: number, value: unknown, complete: boolean) {
+  if (record(value) && keysWithin(value, ['error']) && record(value.error)
+    && keysWithin(value.error, ['code', 'message']) && text(value.error.message, 500)) {
+    const { code, message } = value.error;
+    if (status === 422 && complete && code === 'CONTENT_UNAVAILABLE'
+      && message === 'Activity answer could not be graded. Please clarify and retry.') return new ActivityError('clarify');
+    if (status === 409) {
+      if (code === 'SESSION_NOT_ACTIVE') return new ActivityError('inactive');
+      if (code === 'ACTIVITY_ALREADY_COMPLETED') return new ActivityError('completed');
+      if (code === 'IDEMPOTENCY_CONFLICT') return new ActivityError('conflict');
+      if (code === 'BUSY') return new ActivityError('busy');
+    }
+    if (code === 'INVALID_REQUEST') {
+      if (status === 400) return new ActivityError('invalid');
+      if (status === 413) return new ActivityError('size');
+      if (status === 415) return new ActivityError('media');
+    }
+    if ((status === 401 || status === 403) && code === 'ACCESS_DENIED') return new ActivityError('access');
+    if (status === 404 && code === 'UNKNOWN_ID') return new ActivityError('missing');
+    if (status === 503 && code === 'CONTENT_UNAVAILABLE') return new ActivityError('definition');
+    if ((status === 503 || status === 403) && code === 'SERVICE_UNAVAILABLE') return new ActivityError('service');
+  }
+  return new ActivityError('malformed');
+}
+
+function publicRun(value: unknown, sessionId: string): value is StartActivityResponse {
+  return record(value) && keysWithin(value, ['sessionId', 'activityRunId', 'activityId', 'gameId', 'questions', 'state'])
+    && value.sessionId === sessionId && value.state === 'active'
+    && typeof value.activityRunId === 'string' && value.activityRunId.startsWith('run:')
+    && value.activityRunId === value.activityRunId.toLowerCase() && uuid(value.activityRunId.slice(4))
+    && selectRenderer({ topicId: lamp.topicId, activityId: value.activityId, gameId: value.gameId,
+      questions: value.questions }).kind === 'learning-cards';
+}
+
+export function compatibleRun(run: StartActivityResponse) {
+  return run.questions.every(q => id(q.questionId, 'question'));
+}
+
+function validCompletion(run: StartActivityResponse, input: CompleteActivityRequest) {
+  if (!record(input) || !keysWithin(input, ['clientRequestId', 'responses', 'completion']) || !uuid(input.clientRequestId)
+    || !['complete', 'incomplete'].includes(input.completion) || !Array.isArray(input.responses)
+    || input.responses.length > run.questions.length
+    || (input.completion === 'complete' && input.responses.length !== run.questions.length)) return false;
+  let previous = -1;
+  for (const response of input.responses) {
+    if (!record(response) || !keysWithin(response, ['questionId', 'answer'])) return false;
+    const index = run.questions.findIndex(q => q.questionId === response.questionId);
+    if (index <= previous || !validAnswer(run.questions[index], response.answer)) return false;
+    previous = index;
+  }
+  return true;
+}
+
+function settlement(value: unknown, run: StartActivityResponse, request: CompleteActivityRequest): value is CompleteActivityResponse {
+  const complete = request.completion === 'complete';
+  if (!record(value) || !keysWithin(value, ['activityRunId', 'feedback', 'state', 'remainingQuestionIds', 'score', 'progressRevision'])
+    || value.activityRunId !== run.activityRunId || value.state !== (complete ? 'completed' : 'incomplete')
+    || !text(value.feedback, 500) || !Number.isSafeInteger(value.progressRevision) || Number(value.progressRevision) < 0) return false;
+  const remaining = run.questions.filter(q => !request.responses.some(r => r.questionId === q.questionId));
+  const ids = value.remainingQuestionIds;
+  if (!Array.isArray(ids) || ids.length !== remaining.length || !remaining.every((q, i) => q.questionId === ids[i])) return false;
+  const score = value.score;
+  return !('score' in value) || (complete && record(score) && keysWithin(score, ['earned', 'possible'])
+    && Number.isSafeInteger(score.earned) && Number(score.earned) >= 0
+    && score.possible === run.questions.length && Number(score.earned) <= run.questions.length);
+}
+
 export class AssessmentError extends Error {
   constructor(readonly kind: 'local' | 'rejected' | 'inactive' | 'busy' | 'conflict' | 'stale'
     | 'clarify' | 'lost' | 'expired' | 'unconfirmed' | 'service') { super(kind); }
@@ -239,7 +324,7 @@ export function canSubmitQuestion(question: GetQuestionResponse) {
   return id(question.questionId, 'question');
 }
 
-export function validAnswer(q: GetQuestionResponse, a: StudentAnswer) {
+export function validAnswer(q: QuestionDelivery, a: StudentAnswer) {
   if (!record(a)) return false;
   if (q.answerKind === 'text' && a.kind === 'text') return keysWithin(a, ['kind', 'text'])
     && typeof a.text === 'string' && a.text.length <= 1000 && !!a.text.trim();
@@ -362,6 +447,46 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
     }
   }
 
+  async function activityPost<T>(path: string, body: string, caller: AbortSignal, expires: number,
+    owns: () => boolean, accept: (value: unknown) => value is T, completion?: CompleteActivityRequest,
+    replay?: CompletionClock): Promise<T> {
+    if (new TextEncoder().encode(body).length > 8192) throw new ActivityError('size');
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+    const url = '/api/education/v1/activities/' + path;
+    const init: RequestInit = { method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      signal, body, headers: { 'x-myra-student-launch': capability, 'Content-Type': 'application/json' } };
+    const remaining = expires - performance.now();
+    if (remaining <= 0) throw new ActivityError('local');
+    const timer = setTimeout(() => deadline.abort(), remaining);
+    let status: number | undefined;
+    let bodyReceived = false;
+    try {
+      if (!owns()) throw new ActivityError('cancelled');
+      if (replay && recoveryRemaining(replay) <= 0) throw new ActivityError('expired');
+      if (caller.aborted || lifetime.aborted) throw new ActivityError('cancelled');
+      if (signal.aborted || performance.now() >= expires) throw new ActivityError('local');
+      const response = await fetch(url, init);
+      status = response.status;
+      const value: unknown = await response.json();
+      bodyReceived = true;
+      const result = status === 200 && accept(value) ? value
+        : activityFailure(status, value, completion?.completion === 'complete');
+      if (!owns() || caller.aborted || lifetime.aborted) throw new ActivityError('cancelled');
+      if (deadline.signal.aborted || performance.now() >= expires) throw new ActivityError('timeout');
+      if (result instanceof ActivityError) throw result;
+      return result;
+    } catch (error) {
+      if (error instanceof ActivityError) throw error;
+      if (!owns() || caller.aborted || lifetime.aborted) throw new ActivityError('cancelled');
+      if (deadline.signal.aborted || performance.now() >= expires) throw new ActivityError('timeout');
+      if (!bodyReceived && error instanceof TypeError) throw new ActivityError(status === undefined || status === 200 ? 'lost' : 'interrupted');
+      throw new ActivityError('malformed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function assessment<T>(expires: number, session: StartSessionResponse, topic: GetTopicResponse, caller: AbortSignal,
     suffix: string, accept: (value: unknown) => value is T, body?: string, recovery?: MessageRecoveryClock): Promise<T> {
     if (!issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || topic.topicId !== session.topicId
@@ -402,6 +527,25 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async startActivity(room: Established, input: StartActivityRequest, caller: AbortSignal, owns: () => boolean) {
+      const expires = performance.now() + 8000;
+      if (!supportsLamp(room) || room.session.state !== 'active' || !record(input)
+        || !keysWithin(input, ['sessionId', 'activityId']) || input.activityId !== lamp.activityId
+        || input.sessionId !== room.session.sessionId || !issuedId(input.sessionId, 'session')) throw new ActivityError('local');
+      const { sessionId, activityId } = input;
+      return activityPost('start', JSON.stringify({ sessionId, activityId }), caller, expires, owns,
+        (value): value is StartActivityResponse => publicRun(value, sessionId));
+    },
+    async completeActivity(room: Established, run: StartActivityResponse, input: CompleteActivityRequest,
+      caller: AbortSignal, owns: () => boolean, original: CompletionClock, retry: boolean) {
+      const started = performance.now();
+      const expires = (retry ? started : Math.min(started, original.started)) + 12_000;
+      if (!supportsLamp(room) || (!retry && room.session.state !== 'active') || !issuedId(room.session.sessionId, 'session')
+        || !publicRun(run, room.session.sessionId) || original.runId !== run.activityRunId
+        || !compatibleRun(run) || !validCompletion(run, input) || original.body !== JSON.stringify(input)) throw new ActivityError('local');
+      return activityPost(run.activityRunId + '/complete', original.body, caller, expires, owns,
+        (value): value is CompleteActivityResponse => settlement(value, run, input), input, retry ? original : undefined);
+    },
     async question(session: StartSessionResponse, topic: GetTopicResponse, input: GetQuestionRequest, caller: AbortSignal) {
       const expires = performance.now() + 10_000;
       if (!record(input) || !keysWithin(input, ['sessionId', 'objectiveId']) || input.sessionId !== session.sessionId)

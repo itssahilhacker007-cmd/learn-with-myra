@@ -9,6 +9,7 @@ import type { EducationClient } from './api/educationClient';
 import { CatalogExplorer } from './catalog/CatalogExplorer';
 
 import { createTeachingOwner } from './classroom/teachingState';
+import { Activity } from './activities/Activity';
 import { Practice } from './practice/Practice';
 import { Classroom } from './classroom/Classroom';
 import { createSessionOwner } from './classroom/sessionState';
@@ -79,9 +80,10 @@ export function StudentApp() {
     if (previous.current !== page) heading.current?.focus();
     previous.current = page;
   }, [page]);
+  const activities = teaching?.classroom === session && !!teaching.activity;
   const go = (target: Destination) => {
     if (target === 'Subjects') setCatalogPage({ level: 'catalog' });
-    setPage(current => selectDestination(current, target, established));
+    setPage(current => selectDestination(current, target, established, activities));
   };
   return <div className="student-shell" lang="en">
     <header className="student-header">
@@ -92,10 +94,10 @@ export function StudentApp() {
     <div className="student-layout">
       <nav aria-label="Student navigation"><h2>Your workspace</h2><ul>{destinations.map(destination => {
         const Icon = icons[destination];
-        return <li key={destination}><button type="button" disabled={!isAvailable(destination, established)}
+        return <li key={destination}><button type="button" disabled={!isAvailable(destination, established, activities)}
           aria-current={page === destination ? 'page' : undefined} onClick={() => go(destination)}>
           <Icon aria-hidden="true"/><span>{destination}</span>
-          {!isAvailable(destination, established) && <small>Later</small>}
+          {!isAvailable(destination, established, activities) && <small>Later</small>}
         </button></li>;
       })}</ul></nav>
       <div className="student-content">
@@ -107,13 +109,15 @@ export function StudentApp() {
           </section><TeacherFigure/></div>
           <section className="subject-section"><h2>Subject previews</h2><p>Explore the learning areas planned for your classroom.</p><SubjectCards/></section>
           <section><h2>Coming later</h2><div className="future-grid">
-            <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive activities are planned.</small></span></div>
+            <div><Puzzle aria-hidden="true"/><span><strong>More activities</strong><small>Additional learning games are planned.</small></span></div>
             <div><ChartNoAxesColumn aria-hidden="true"/><span><strong>My Progress</strong><small>Your learning record will appear here.</small></span></div>
           </div></section>
-        </> : page === 'Practice' && established ? (
+        </> : page === 'Activities' && activities ? (
+          <Activity owner={teaching} back={() => go('Classroom')}/>
+        ) : page === 'Practice' && established ? (
           teaching?.classroom === session ? <Practice owner={teaching} back={() => go('Classroom')}/> :
             <p role="status">Connecting to the classroom…</p>
-        ) : page === 'Classroom' && established ? <Classroom practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
+        ) : page === 'Classroom' && established ? <Classroom activities={() => go('Activities')} practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
           setCatalogPage(session.context.page);
           setPage('Subjects');
         }}/> : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}
