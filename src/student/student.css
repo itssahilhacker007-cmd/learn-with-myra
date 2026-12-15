@@ -146,3 +146,53 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .student-shell .practice li div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .student-shell .practice-feedback, .student-shell .practice [role=alert] { padding: 16px; background: var(--hint); border-radius: 12px; }
 .student-shell .practice :is(h2, .practice-feedback p) { white-space: pre-wrap; }
+
+.student-shell .learning-cards {
+  width: min(100%, 46rem); display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem; color: var(--ink); background: var(--canvas); overflow-wrap: anywhere;
+}
+.student-shell .learning-cards :is(header, .card-actions) {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem;
+}
+.student-shell .learning-cards header p {
+  background: var(--hint); font-size: .875em; padding: .4rem .85rem; border-radius: 1.25rem;
+}
+.student-shell .learning-cards .card-panel {
+  background: #fffefa; border: 1px solid var(--border); border-top: .35rem solid var(--action);
+  border-radius: 1.25rem; padding: clamp(1rem, 4vw, 2rem); box-shadow: 0 4px 0 #e5e9df;
+}
+.student-shell .learning-cards h3 { margin-bottom: 1.25rem; line-height: 1.4; }
+.student-shell .learning-cards .card-position {
+  display: block; color: var(--action); font-size: .75em; letter-spacing: .035em; margin-bottom: .5rem;
+}
+.student-shell .learning-cards :is(bdi, li span) { white-space: pre-wrap; }
+.student-shell .learning-cards fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.student-shell .learning-cards legend { max-width: 100%; padding: 0; }
+.student-shell .learning-cards :is(.card-option, li, textarea) {
+  background: white; padding: .875rem; margin-top: .75rem; border: 2px solid var(--border); border-radius: .875rem;
+}
+.student-shell .learning-cards .card-option {
+  display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; min-height: 48px; cursor: pointer;
+}
+.student-shell .learning-cards .card-option bdi { flex: 1 1 8rem; }
+.student-shell .learning-cards input { margin: 0; width: 1.35rem; height: 1.35rem; accent-color: var(--action); }
+.student-shell .learning-cards .card-option:has(:checked) { background: #e5f3ed; border-color: var(--action); }
+.student-shell .learning-cards strong { color: var(--action); font-size: .85em; }
+.student-shell .learning-cards textarea {
+  display: block; width: 100%; resize: vertical; font: inherit; color: inherit; border-color: var(--muted);
+}
+.student-shell .learning-cards textarea[aria-invalid=true] { border-color: #963c20; }
+.student-shell .learning-cards .card-panel [role=status] { font-size: .9em; margin-top: .75rem; }
+.student-shell .learning-cards ol { margin: 0 0 1rem; padding-inline-start: 1.75rem; }
+.student-shell .learning-cards li::marker { font-weight: 700; color: var(--action); }
+.student-shell .learning-cards li .card-actions { margin-top: .75rem; justify-content: flex-start; }
+.student-shell .learning-cards button {
+  background: white; color: var(--action); border: 1px solid var(--action); border-radius: .75rem;
+  padding: .6rem 1rem; font-weight: 650; min-width: 44px; min-height: 44px;
+}
+.student-shell .learning-cards .card-next { background: var(--action); color: white; padding-inline: 1.75rem; }
+.student-shell .learning-cards :is(button:disabled, button[aria-disabled=true]) {
+  cursor: default; background: #edf0ec; color: var(--muted); border-color: var(--border);
+}
+.student-shell .learning-cards fieldset:disabled label { cursor: default; }
+.student-shell .learning-cards :focus-visible { outline: 3px solid #964810; outline-offset: 3px; }
