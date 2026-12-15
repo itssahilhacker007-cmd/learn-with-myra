@@ -20,6 +20,8 @@ const STUDENT_ROUTES: ReadonlyArray<{ method: string; path: string; launchRequir
   { method: 'POST', path: '/api/education/v1/assets/select', launchRequired: true },
   { method: 'POST', path: '/api/education/v1/activities/start', launchRequired: true },
   { method: 'POST', path: '/api/education/v1/activities/:activityRunId/complete', launchRequired: true },
+  { method: 'GET', path: '/api/education/v1/sessions/:sessionId/instruction', launchRequired: true },
+  { method: 'POST', path: '/api/education/v1/sessions/:sessionId/instruction', launchRequired: true },
   { method: 'GET', path: '/api/education/v1/progress', launchRequired: true },
   { method: 'GET', path: '/', launchRequired: false },
   { method: 'GET', path: '/student.html', launchRequired: false },
