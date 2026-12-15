@@ -1,3 +1,5 @@
+import type { GetQuestionRequest, GetQuestionResponse, StudentAnswer, SubmitAnswerRequest,
+  SubmitAnswerResponse } from '../../../shared/education/contracts.v1';
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
   GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse,
   RequestTeachingRequest, RequestTeachingResponse, PostMessageRequest, PostMessageResponse } from '../../../shared/education/contracts.v1';
@@ -190,6 +192,75 @@ function messageFailure(status: number, body: unknown) {
   return new MessageError(teachingFailure(status, body).kind);
 }
 
+export class AssessmentError extends Error {
+  constructor(readonly kind: 'local' | 'rejected' | 'inactive' | 'busy' | 'conflict' | 'stale'
+    | 'clarify' | 'lost' | 'expired' | 'unconfirmed' | 'service') { super(kind); }
+}
+
+function assessmentFailure(status: number, value: unknown, answer: boolean) {
+  if (!record(value) || !keysWithin(value, ['error']) || !record(value.error)
+    || !keysWithin(value.error, ['code', 'message']) || !text(value.error.message, 500)) return new AssessmentError('unconfirmed');
+  const { code, message } = value.error;
+  if (answer && status === 422 && code === 'CONTENT_UNAVAILABLE'
+    && message === 'Answer could not be graded. Please clarify and retry.') return new AssessmentError('clarify');
+  if (status === 409 && code === 'SESSION_NOT_ACTIVE') return new AssessmentError('inactive');
+  if (status === 409 && code === 'BUSY') return new AssessmentError('busy');
+  if (status === 409 && code === 'IDEMPOTENCY_CONFLICT') return new AssessmentError('conflict');
+  if (status === 404 && code === 'UNKNOWN_ID') return new AssessmentError('stale');
+  if (status === 503 && code === 'SERVICE_UNAVAILABLE') return new AssessmentError('service');
+  if (teachingFailure(status, value).kind === 'rejected') return new AssessmentError('rejected');
+  return new AssessmentError('unconfirmed');
+}
+
+function uuid(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function questionProjection(value: unknown, topic: GetTopicResponse): value is GetQuestionResponse {
+  if (!record(value) || !publicQuestionId(value.questionId, topic.topicId)
+    || typeof value.questionIssueId !== 'string' || !value.questionIssueId.startsWith('issue:')
+    || !uuid(value.questionIssueId.slice(6)) || !text(value.prompt, 700)
+    || !id(value.objectiveId, 'objective') || !topic.objectives.some(o =>
+      o.topicId === topic.topicId && o.objectiveId === value.objectiveId)) return false;
+  const fields = ['questionId', 'questionIssueId', 'objectiveId', 'prompt', 'answerKind'];
+  if (value.answerKind === 'text') return keysWithin(value, fields);
+  if (value.answerKind !== 'choice' && value.answerKind !== 'arrangement') return false;
+  const collection = value.answerKind === 'choice' ? 'options' : 'arrangementItems';
+  const key = value.answerKind === 'choice' ? 'optionId' : 'itemId';
+  const items = value[collection];
+  return keysWithin(value, [...fields, collection]) && Array.isArray(items) && items.length >= 2 && items.length <= 12
+    && items.every(item => record(item) && keysWithin(item, [key, 'label']) && text(item.label, 200)
+      && typeof item[key] === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(item[key]))
+    && new Set(items.map(item => item[key])).size === items.length;
+}
+
+export function canSubmitQuestion(question: GetQuestionResponse) {
+  return id(question.questionId, 'question');
+}
+
+export function validAnswer(q: GetQuestionResponse, a: StudentAnswer) {
+  if (!record(a)) return false;
+  if (q.answerKind === 'text' && a.kind === 'text') return keysWithin(a, ['kind', 'text'])
+    && typeof a.text === 'string' && a.text.length <= 1000 && !!a.text.trim();
+  if (q.answerKind === 'choice' && a.kind === 'choice') return keysWithin(a, ['kind', 'optionId'])
+    && q.options.some(o => o.optionId === a.optionId);
+  return q.answerKind === 'arrangement' && a.kind === 'arrangement' && keysWithin(a, ['kind', 'itemIds'])
+    && Array.isArray(a.itemIds) && a.itemIds.length === q.arrangementItems.length
+    && q.arrangementItems.every(item => a.itemIds.includes(item.itemId));
+}
+
+function grade(value: unknown, q: GetQuestionResponse): value is SubmitAnswerResponse {
+  return record(value) && keysWithin(value, ['questionId', 'correct', 'feedback', 'progressRevision', 'hintLevel'])
+    && value.questionId === q.questionId && typeof value.correct === 'boolean' && text(value.feedback, 500)
+    && Number.isSafeInteger(value.progressRevision) && Number(value.progressRevision) >= 0
+    && (!('hintLevel' in value) || [1, 2, 3].includes(value.hintLevel as number));
+}
+
+export function answerRemaining(clock: MessageRecoveryClock) {
+  return 45_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -291,8 +362,69 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
     }
   }
 
+  async function assessment<T>(expires: number, session: StartSessionResponse, topic: GetTopicResponse, caller: AbortSignal,
+    suffix: string, accept: (value: unknown) => value is T, body?: string, recovery?: MessageRecoveryClock): Promise<T> {
+    if (!issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || topic.topicId !== session.topicId
+      || (!recovery && session.state !== 'active') || caller.aborted || lifetime.aborted) throw new AssessmentError('local');
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+    let status: number | undefined;
+    const url = '/api/education/v1/sessions/' + session.sessionId + suffix;
+    const init: RequestInit = { mode: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+      method: body ? 'POST' : 'GET', ...(body && { body }),
+      headers: { 'x-myra-student-launch': capability, ...(body && { 'Content-Type': 'application/json' }) } };
+    const remaining = expires - performance.now();
+    if (remaining <= 0) throw new AssessmentError('local');
+    const timer = setTimeout(() => deadline.abort(), remaining);
+    try {
+      if (recovery && answerRemaining(recovery) <= 0) throw new AssessmentError('expired');
+      if (signal.aborted || performance.now() >= expires) throw new AssessmentError('local');
+      const response = await fetch(url, init);
+      status = response.status;
+      const value: unknown = await response.json();
+      const accepted = status === 200 && accept(value) ? value : undefined;
+      if (accepted === undefined) {
+        const failure = assessmentFailure(status, value, !!body);
+        if (signal.aborted || performance.now() >= expires) throw new AssessmentError('unconfirmed');
+        throw failure;
+      }
+      if (signal.aborted || performance.now() >= expires) throw new AssessmentError('unconfirmed');
+      return accepted;
+    } catch (error) {
+      if (error instanceof AssessmentError) throw error;
+      const lost = body && error instanceof TypeError && !signal.aborted && performance.now() < expires
+        && (status === undefined || status === 200);
+      throw new AssessmentError(lost ? 'lost' : 'unconfirmed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async question(session: StartSessionResponse, topic: GetTopicResponse, input: GetQuestionRequest, caller: AbortSignal) {
+      const expires = performance.now() + 10_000;
+      if (!record(input) || !keysWithin(input, ['sessionId', 'objectiveId']) || input.sessionId !== session.sessionId)
+        throw new AssessmentError('local');
+      const objective = input.objectiveId;
+      if (objective !== undefined && (!id(objective, 'objective') || !topic.objectives.some(o =>
+        o.topicId === session.topicId && o.objectiveId === objective))) throw new AssessmentError('local');
+      const suffix = objective ? '/questions?objectiveId=' + encodeURIComponent(objective) : '/questions';
+      return assessment(expires, session, topic, caller, suffix, (value): value is GetQuestionResponse =>
+        questionProjection(value, topic) && (!objective || value.objectiveId === objective));
+    },
+    async answer(session: StartSessionResponse, topic: GetTopicResponse, question: GetQuestionResponse,
+      input: SubmitAnswerRequest, caller: AbortSignal, recovery?: MessageRecoveryClock & { body: string }) {
+      const expires = performance.now() + 10_000;
+      if (!questionProjection(question, topic) || !canSubmitQuestion(question) || !record(input)
+        || !keysWithin(input, ['questionId', 'questionIssueId', 'answer', 'clientRequestId'])
+        || input.questionId !== question.questionId || input.questionIssueId !== question.questionIssueId
+        || !uuid(input.clientRequestId) || !validAnswer(question, input.answer)) throw new AssessmentError('local');
+      const body = JSON.stringify(input);
+      if (new TextEncoder().encode(body).length > 8192 || (recovery && recovery.body !== body)) throw new AssessmentError('local');
+      return assessment(expires, session, topic, caller, '/answers', (value): value is SubmitAnswerResponse =>
+        grade(value, question), recovery?.body ?? body, recovery);
+    },
     async teach(session: StartSessionResponse, input: TeachingInput, caller: AbortSignal): Promise<RequestTeachingResponse> {
       if (caller.aborted || lifetime.aborted || !record(session) || session.state !== 'active'
         || !issuedId(session.sessionId, 'session') || !id(session.topicId, 'topic') || !language(session.requestedLanguage)

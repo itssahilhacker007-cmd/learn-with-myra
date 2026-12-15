@@ -2,12 +2,12 @@ import type { ChapterSummary, GetCatalogResponse, GetChapterResponse, SubjectSum
 
 export const destinations = ['Home', 'Subjects', 'Classroom', 'Practice', 'Activities', 'My Progress', 'Settings'] as const;
 export type Destination = typeof destinations[number];
-export type AvailableDestination = 'Home' | 'Subjects' | 'Classroom';
+export type AvailableDestination = 'Home' | 'Subjects' | 'Classroom' | 'Practice';
 
 export const initialDestination: AvailableDestination = 'Home';
 
 export function isAvailable(destination: string, established = false): destination is AvailableDestination {
-  return destination === 'Home' || destination === 'Subjects' || (established && destination === 'Classroom');
+  return destination === 'Home' || destination === 'Subjects' || (established && (destination === 'Classroom' || destination === 'Practice'));
 }
 
 export function selectDestination(current: AvailableDestination, requested: string, established = false): AvailableDestination {
