@@ -1,5 +1,6 @@
 import type { ObjectiveId, ObjectiveProgressState, SubjectId, SubjectSummary } from '../../../shared/education/contracts.v1';
 import { type EducationClient, ProgressError, ReadError } from '../api/educationClient';
+import type { createTeachingOwner } from '../classroom/teachingState';
 
 type Reads = Pick<EducationClient, 'catalog' | 'chapter' | 'topic' | 'progress'>;
 type Goal = { objectiveId: ObjectiveId; description: string; state?: ObjectiveProgressState };
@@ -60,15 +61,39 @@ export function createProgressOwner(client: Reads) {
   const listeners = new Set<() => void>();
   let state: ProgressState = { status: 'idle', subjects: [] };
   let request: AbortController | undefined;
-  let revision = -1;
+  // One floor per authenticated connection, across subjects and classroom visits.
+  let revision = 0;
+  let detach: (() => void) | undefined;
   const signatures = new Map<SubjectId, string>();
   const known = new Map<string, string>();
   function publish(next: ProgressState) {
     state = next;
     for (const listener of listeners) listener();
   }
+  function advance(next: number) {
+    if (!Number.isSafeInteger(next) || next <= revision) return false;
+    revision = next;
+    signatures.clear();
+    return true;
+  }
+  function observeGrades(teaching: ReturnType<typeof createTeachingOwner>) {
+    detach?.();
+    if (state.status === 'disposed') return () => {};
+    const unsubscribe = teaching.subscribe(() => {
+      const snapshot = teaching.snapshot();
+      if (snapshot.status !== 'assessment' || snapshot.phase !== 'graded') return;
+      // Commit before notifying subscribers, which may synchronously navigate or refresh.
+      if (advance(snapshot.result.progressRevision) && state.status === 'ready') {
+        publish({ ...state, status: 'unavailable', reason: 'stale' });
+      }
+    });
+    detach = unsubscribe;
+    return () => {
+      unsubscribe();
+      if (detach === unsubscribe) detach = undefined;
+    };
+  }
   function clear() {
-    revision = -1;
     signatures.clear();
     known.clear();
   }
@@ -76,7 +101,12 @@ export function createProgressOwner(client: Reads) {
     if (state.status === 'disposed') return;
     const previous = request;
     request = undefined;
-    if (status === 'disposed') clear();
+    if (status === 'disposed') {
+      detach?.();
+      detach = undefined;
+      revision = 0;
+      clear();
+    }
     publish({ status, subjects: [], selected: status === 'idle' ? state.selected : undefined });
     previous?.abort();
     if (status === 'disposed') listeners.clear();
@@ -113,17 +143,16 @@ export function createProgressOwner(client: Reads) {
       const rows = new Map(result.objectives.map(row => [row.objectiveId, row.state]));
       requireMatch(rows.size === result.objectives.length && [...rows.keys()].every(id => owners.has(id)));
       const signature = JSON.stringify([...rows].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+      for (const chapter of chapters) for (const topic of chapter.topics) {
+        for (const goal of topic.goals) goal.state = rows.get(goal.objectiveId);
+      }
+      if (!current()) return;
       const prior = signatures.get(subject.subjectId);
       if (result.revision < revision || (result.revision === revision && prior !== undefined && prior !== signature)) {
         return publish({ ...scope, status: 'unavailable', reason: result.revision < revision ? 'stale' : 'inconsistent',
           view: retained });
       }
-      for (const chapter of chapters) for (const topic of chapter.topics) {
-        for (const goal of topic.goals) goal.state = rows.get(goal.objectiveId);
-      }
-      if (!current()) return;
-      if (result.revision > revision) signatures.clear();
-      revision = result.revision;
+      advance(result.revision);
       signatures.set(subject.subjectId, signature);
       for (const [id, parent] of owners) known.set(id, parent);
       publish({ ...scope, status: 'ready', view: { subject, chapters, hasRecords: !!rows.size, hasGoals: !!owners.size } });
@@ -144,6 +173,7 @@ export function createProgressOwner(client: Reads) {
     }
   }
   return {
+    observeGrades,
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -160,4 +190,4 @@ export function createProgressOwner(client: Reads) {
   };
 }
 
-export type ProgressOwner = ReturnType<typeof createProgressOwner>;
+export type ProgressOwner = Omit<ReturnType<typeof createProgressOwner>, 'observeGrades'>;

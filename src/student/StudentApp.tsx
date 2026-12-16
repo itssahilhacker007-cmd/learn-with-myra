@@ -10,7 +10,7 @@ import { CatalogExplorer } from './catalog/CatalogExplorer';
 
 import { createTeachingOwner } from './classroom/teachingState';
 import { Progress } from './progress/Progress';
-import { createProgressOwner, type ProgressOwner } from './progress/progressState';
+import { createProgressOwner } from './progress/progressState';
 import { Practice } from './practice/Practice';
 import { Classroom } from './classroom/Classroom';
 import { createSessionOwner } from './classroom/sessionState';
@@ -50,14 +50,16 @@ function SubjectCards() {
   </div>;
 }
 
+type ProgressConnection = ReturnType<typeof createProgressOwner>;
+
 export function StudentApp() {
   const [page, setPage] = useState<AvailableDestination>(initialDestination);
-  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressOwner }>({ state: 'connecting' });
+  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressConnection }>({ state: 'connecting' });
   const [owner, setOwner] = useState(() => createSessionOwner());
   const session = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
   useEffect(() => {
     let activeOwner: ReturnType<typeof createSessionOwner> | undefined;
-    let progress: ProgressOwner | undefined;
+    let progress: ProgressConnection | undefined;
     const disconnect = observeStudentConnection((state, client) => {
       progress?.dispose();
       progress = client ? createProgressOwner(client) : undefined;
@@ -72,11 +74,13 @@ export function StudentApp() {
   const established = connection.state === 'connected' && session.status === 'established';
   const [teaching, setTeaching] = useState<ReturnType<typeof createTeachingOwner>>();
   useEffect(() => {
-    if (session.status !== 'established' || !connection.client) return;
+    if (session.status !== 'established' || !connection.client || !connection.progress) return;
     const active = createTeachingOwner(session, connection.client);
+    // Subscribe before exposing the owner to any reentrant UI listeners.
+    const detach = connection.progress.observeGrades(active);
     setTeaching(active);
-    return () => active.dispose();
-  }, [session, connection.client]);
+    return () => { detach(); active.dispose(); };
+  }, [session, connection.client, connection.progress]);
   const [catalogPage, setCatalogPage] = useState<CatalogPage>({ level: 'catalog' });
   const heading = useRef<HTMLHeadingElement>(null);
   // Keep local form drafts mounted across dashboard visits. The classroom owner stays independent.
