@@ -107,3 +107,8 @@ for (const outcome of ['success', 'timeout'] as const) {
     assert.equal(request.mock.callCount(), 1);
   });
 }
+
+test('the initial shell leaves progress disabled and renders no dashboard', () => {
+  assert.match(html, /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*My Progress/);
+  assert.doesNotMatch(html, /progress-title|Loading your learning record/);
+});
