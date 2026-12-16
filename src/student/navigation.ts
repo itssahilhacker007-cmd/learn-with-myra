@@ -2,16 +2,16 @@ import type { ChapterSummary, GetCatalogResponse, GetChapterResponse, SubjectSum
 
 export const destinations = ['Home', 'Subjects', 'Classroom', 'Practice', 'Activities', 'My Progress', 'Settings'] as const;
 export type Destination = typeof destinations[number];
-export type AvailableDestination = 'Home' | 'Subjects' | 'Classroom' | 'Practice';
+export type AvailableDestination = 'Home' | 'Subjects' | 'Classroom' | 'Practice' | 'My Progress';
 
 export const initialDestination: AvailableDestination = 'Home';
 
-export function isAvailable(destination: string, established = false): destination is AvailableDestination {
-  return destination === 'Home' || destination === 'Subjects' || (established && (destination === 'Classroom' || destination === 'Practice'));
+export function isAvailable(destination: string, established = false, connected = false): destination is AvailableDestination {
+  return (connected && destination === 'My Progress') || destination === 'Home' || destination === 'Subjects' || (established && (destination === 'Classroom' || destination === 'Practice'));
 }
 
-export function selectDestination(current: AvailableDestination, requested: string, established = false): AvailableDestination {
-  return isAvailable(requested, established) ? requested : current;
+export function selectDestination(current: AvailableDestination, requested: string, established = false, connected = false): AvailableDestination {
+  return isAvailable(requested, established, connected) ? requested : current;
 }
 
 export type CatalogPage =

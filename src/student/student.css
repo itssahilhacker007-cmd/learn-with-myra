@@ -196,3 +196,18 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 }
 .student-shell .learning-cards fieldset:disabled label { cursor: default; }
 .student-shell .learning-cards :focus-visible { outline: 3px solid #964810; outline-offset: 3px; }
+
+.progress-page { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; justify-items: start; }
+.progress-page > div { width: 100%; }
+.progress-tools { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+.progress-tools label { display: grid; gap: 5px; font-weight: 650; min-width: 0; }
+.progress-tools select { min-height: 48px; min-width: 44px; max-width: 100%; padding: 6px 12px; font: inherit; color: var(--ink); background: white; border: 1px solid var(--muted); border-radius: 9px; }
+.progress-tools [aria-disabled=true] { cursor: wait; background: var(--muted); }
+.progress-page [role=status] { color: var(--muted); }
+.progress-page .progress-notice { padding: 12px 16px; background: var(--hint); border-radius: 10px; }
+.progress-chapter { margin-top: 12px; background: #fffefa; padding: clamp(14px,3vw,28px); border: 1px solid var(--border); border-radius: 18px; }
+.progress-chapter h4 { margin: 16px 0 8px; color: var(--action); }
+.progress-chapter ul { list-style: none; padding: 0; }
+.progress-chapter li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; align-items: baseline; padding: 14px 0; border-top: 1px solid var(--border); }
+.progress-chapter li span { flex: 1 1 20rem; white-space: pre-wrap; }
+.progress-chapter li strong { font-size: .94em; color: var(--action); }

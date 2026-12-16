@@ -9,6 +9,8 @@ import type { EducationClient } from './api/educationClient';
 import { CatalogExplorer } from './catalog/CatalogExplorer';
 
 import { createTeachingOwner } from './classroom/teachingState';
+import { Progress } from './progress/Progress';
+import { createProgressOwner } from './progress/progressState';
 import { Practice } from './practice/Practice';
 import { Classroom } from './classroom/Classroom';
 import { createSessionOwner } from './classroom/sessionState';
@@ -48,40 +50,54 @@ function SubjectCards() {
   </div>;
 }
 
+type ProgressConnection = ReturnType<typeof createProgressOwner>;
+
 export function StudentApp() {
   const [page, setPage] = useState<AvailableDestination>(initialDestination);
-  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient }>({ state: 'connecting' });
+  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressConnection }>({ state: 'connecting' });
   const [owner, setOwner] = useState(() => createSessionOwner());
   const session = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
   useEffect(() => {
     let activeOwner: ReturnType<typeof createSessionOwner> | undefined;
+    let progress: ProgressConnection | undefined;
     const disconnect = observeStudentConnection((state, client) => {
-      setConnection({ state, client });
+      progress?.dispose();
+      progress = client ? createProgressOwner(client) : undefined;
+      setConnection({ state, client, progress });
       if (client) {
         activeOwner = createSessionOwner(client);
         setOwner(activeOwner);
       }
     });
-    return () => { disconnect(); activeOwner?.dispose(); };
+    return () => { progress?.dispose(); disconnect(); activeOwner?.dispose(); };
   }, []);
   const established = connection.state === 'connected' && session.status === 'established';
   const [teaching, setTeaching] = useState<ReturnType<typeof createTeachingOwner>>();
   useEffect(() => {
-    if (session.status !== 'established' || !connection.client) return;
+    if (session.status !== 'established' || !connection.client || !connection.progress) return;
     const active = createTeachingOwner(session, connection.client);
+    // Subscribe before exposing the owner to any reentrant UI listeners.
+    const detach = connection.progress.observeGrades(active);
     setTeaching(active);
-    return () => active.dispose();
-  }, [session, connection.client]);
+    return () => { detach(); active.dispose(); };
+  }, [session, connection.client, connection.progress]);
   const [catalogPage, setCatalogPage] = useState<CatalogPage>({ level: 'catalog' });
   const heading = useRef<HTMLHeadingElement>(null);
+  // Keep local form drafts mounted across dashboard visits. The classroom owner stays independent.
+  const [visited, setVisited] = useState({ Practice: false, Classroom: false });
   const previous = useRef(page);
   useEffect(() => {
     if (previous.current !== page) heading.current?.focus();
     previous.current = page;
   }, [page]);
+  const progress = connection.progress;
   const go = (target: Destination) => {
+    if (!isAvailable(target, established, !!progress)) return;
+    if (target === 'Classroom' || target === 'Practice') setVisited(old => ({ ...old, [target]: true }));
+    if (target === 'My Progress') void progress?.open();
+    else if (page === 'My Progress') progress?.leave();
     if (target === 'Subjects') setCatalogPage({ level: 'catalog' });
-    setPage(current => selectDestination(current, target, established));
+    setPage(current => selectDestination(current, target, established, !!progress));
   };
   return <div className="student-shell" lang="en">
     <header className="student-header">
@@ -92,10 +108,10 @@ export function StudentApp() {
     <div className="student-layout">
       <nav aria-label="Student navigation"><h2>Your workspace</h2><ul>{destinations.map(destination => {
         const Icon = icons[destination];
-        return <li key={destination}><button type="button" disabled={!isAvailable(destination, established)}
+        return <li key={destination}><button type="button" disabled={!isAvailable(destination, established, !!progress)}
           aria-current={page === destination ? 'page' : undefined} onClick={() => go(destination)}>
           <Icon aria-hidden="true"/><span>{destination}</span>
-          {!isAvailable(destination, established) && <small>Later</small>}
+          {!isAvailable(destination, established, !!progress) && <small>Later</small>}
         </button></li>;
       })}</ul></nav>
       <div className="student-content">
@@ -108,18 +124,27 @@ export function StudentApp() {
           <section className="subject-section"><h2>Subject previews</h2><p>Explore the learning areas planned for your classroom.</p><SubjectCards/></section>
           <section><h2>Coming later</h2><div className="future-grid">
             <div><Puzzle aria-hidden="true"/><span><strong>Learning activities</strong><small>Interactive activities are planned.</small></span></div>
-            <div><ChartNoAxesColumn aria-hidden="true"/><span><strong>My Progress</strong><small>Your learning record will appear here.</small></span></div>
           </div></section>
-        </> : page === 'Practice' && established ? (
-          teaching?.classroom === session ? <Practice owner={teaching} back={() => go('Classroom')}/> :
-            <p role="status">Connecting to the classroom…</p>
-        ) : page === 'Classroom' && established ? <Classroom practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined} state={session} teacher={<TeacherFigure/>} back={() => {
-          setCatalogPage(session.context.page);
-          setPage('Subjects');
-        }}/> : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}
+        </> : page === 'My Progress' ? (
+          progress ? <Progress owner={progress} home={() => go('Home')} heading={heading}/> :
+            <p role="status">Student access is unavailable.</p>
+        ) : page === 'Practice' || page === 'Classroom' ? null : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}
           connection={connection.state} client={connection.client}/>}
+        {visited.Practice && established && <React.Activity key={session.session.sessionId + '-practice'}
+          mode={page === 'Practice' ? 'visible' : 'hidden'}>
+          {teaching?.classroom === session ? <Practice owner={teaching} back={() => go('Classroom')}/> :
+            <p role="status">Connecting to the classroom…</p>}
+        </React.Activity>}
+        {visited.Classroom && established && <React.Activity key={session.session.sessionId}
+          mode={page === 'Classroom' ? 'visible' : 'hidden'}>
+          <Classroom practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined}
+            state={session} teacher={<TeacherFigure/>} back={() => {
+              setCatalogPage(session.context.page);
+              setPage('Subjects');
+            }}/>
+        </React.Activity>}
         <aside className="development"><Info aria-hidden="true"/><div><strong>Internal synthetic development</strong>
-          <p>This preview uses example material. Student lessons and records are unavailable.</p></div></aside>
+          <p>This preview uses example material. Only synthetic learning records are used.</p></div></aside>
         <footer>Marathi text preview <span lang="mr">शिकूया एकत्र</span></footer>
       </div>
     </div>

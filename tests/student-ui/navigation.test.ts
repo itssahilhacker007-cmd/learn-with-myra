@@ -45,3 +45,12 @@ test('Practice requires establishment and allows return to classroom', () => {
   assert.equal(selectDestination('Practice', 'Classroom', true), 'Classroom');
   assert.equal(isAvailable('Activities', true), false);
 });
+
+test('My Progress requires only a connection and never enables Activities or Practice', () => {
+  assert.equal(selectDestination('Home','My Progress',false,true), 'My Progress');
+  assert.equal(selectDestination('Practice','My Progress',true,true), 'My Progress');
+  assert.equal(selectDestination('My Progress','Practice',true,true), 'Practice');
+  assert.equal(isAvailable('My Progress',true,false), false);
+  assert.equal(isAvailable('Activities',true,true), false);
+  assert.equal(isAvailable('Practice',false,true), false);
+});

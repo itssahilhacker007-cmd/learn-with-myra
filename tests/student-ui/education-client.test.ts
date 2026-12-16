@@ -681,3 +681,119 @@ test('AP28 late error validation cannot grant clarification', async t => {
   }) }));
   await assert.rejects(client.answer(teachingSession, assessmentTopic, issued, submission, lifetime), { kind: 'unconfirmed' });
 });
+
+const emptyProgress = { revision: 0, objectives: [], unlockedActivityIds: [] };
+const recorded = { objectiveId: 'demo:objective:light', state: 'practiced' };
+const scienceFilter = { subjectId: 'demo:subject:science' } as const;
+
+test('progress sends only the canonical authenticated GET with an optional single subject', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    calls.push(path);
+    assert.deepEqual([init.method, init.mode, init.redirect, init.cache, init.body],
+      ['GET', 'same-origin', 'error', 'no-store', undefined]);
+    assert.equal(new Headers(init.headers).get('x-myra-student-launch'), 'test-only');
+    return Response.json(emptyProgress);
+  });
+  assert.deepEqual(await client.progress({}, lifetime), emptyProgress);
+  await client.progress(scienceFilter, lifetime);
+  for (const bad of [{ learnerId: 'x' }, { sessionId: 'x' }, { language: 'mr' }, { subjectId: ['x','y'] },
+    { subjectId: 'demo:subject:a&subjectId=b' }, { subjectId: 'demo:subject:' + 'a'.repeat(121) }, { subjectId: null }])
+    await assert.rejects(client.progress(bad as typeof scienceFilter, lifetime), { kind: 'local' });
+  assert.deepEqual(calls, ['/api/education/v1/progress', '/api/education/v1/progress?subjectId=demo%3Asubject%3Ascience']);
+});
+
+test('progress strictly projects unique rows and public activity IDs including long identifiers', async t => {
+  const long = (kind: string) => ('demo:' + kind + ':').padEnd(160, 'a');
+  const goals = Array.from({ length: 256 }, (_, i) => ({ ...recorded, objectiveId: 'demo:objective:g' + i }));
+  const good = { revision: Number.MAX_SAFE_INTEGER, objectives: [{ ...recorded, objectiveId: long('objective') }],
+    unlockedActivityIds: [long('activity')] };
+  let body: unknown = good;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  assert.deepEqual(await client.progress({}, lifetime), good);
+  body = { ...emptyProgress, objectives: goals };
+  assert.deepEqual(await client.progress({}, lifetime), body);
+  for (const change of [{ revision: -1 }, { revision: 0.1 }, { revision: 2 ** 53 }, { revision: '0' },
+    { revision: undefined }, { objectives: null }, { protectedAnswer: 'hidden' },
+    { unlockedActivityIds: undefined }, { unlockedActivityIds: ['demo:activity:a','demo:activity:a'] },
+    { unlockedActivityIds: ['demo:topic:t'] }, { objectives: [recorded,recorded] },
+    { objectives: [...goals, recorded] }, ...[{ state: 'weak' }, { state: undefined }, { score: 7 },
+      { objectiveId: long('objective') + 'x' }, { objectiveId: 'demo:topic:x' }, { objectiveId: 'demo:objective:a/b' }]
+      .map(extra => ({ objectives: [{ ...recorded, ...extra }] }))]) {
+    body = { ...emptyProgress, ...change };
+    await assert.rejects(client.progress({}, lifetime), { kind: 'invalid' });
+  }
+});
+
+for (const elapsed of [4999, 5000, 5001]) test('progress preparation at ' + elapsed + 'ms', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json(emptyProgress));
+  const result = client.progress({ get subjectId() { now = elapsed; return scienceFilter.subjectId; } }, lifetime);
+  if (elapsed === 4999) {
+    assert.deepEqual(await result, emptyProgress);
+    assert.equal(timer.mock.calls[0].arguments[1], 1);
+  } else await assert.rejects(result, { kind: 'timeout' });
+  assert.equal(request.mock.callCount(), elapsed < 5000 ? 1 : 0);
+});
+
+for (const stage of ['setup','body','validation','error','cancel','authority','lifetime','transport']) {
+  test('continuous progress guard at ' + stage + ' without a timer callback', async t => {
+    let now = 0;
+    const caller = new AbortController();
+    const connection = new AbortController();
+    const active = createEducationClient('test-only', connection.signal);
+    t.mock.method(performance, 'now', () => now);
+    let live = true;
+    t.mock.method(globalThis, 'setTimeout', () => {
+      if (stage === 'setup') now = 5000;
+      if (stage === 'cancel') caller.abort();
+      if (stage === 'lifetime') connection.abort();
+      if (stage === 'authority') live = false;
+      return 42;
+    });
+    const cleared = t.mock.method(globalThis, 'clearTimeout', () => {});
+    const request = t.mock.method(globalThis, 'fetch', async () => {
+      if (stage === 'transport') { now += 1700; throw new TypeError(); }
+      return { status: stage === 'error' ? 503 : 200, json: async () => {
+        if (stage === 'body') now += 1700;
+        if (stage === 'error') return { error: { get code() { now = 5000; return 'SERVICE_UNAVAILABLE'; } } };
+        return { ...emptyProgress, get objectives() { if (stage === 'validation') now = 5000; return []; } };
+      }};
+    });
+    await assert.rejects(active.progress({ get subjectId() { now = 3300; return scienceFilter.subjectId; } },
+      caller.signal, () => live), { kind: ['cancel','authority','lifetime'].includes(stage) ? 'cancelled' : 'timeout' });
+    assert.equal(request.mock.callCount(), ['setup','cancel','authority','lifetime'].includes(stage) ? 0 : 1);
+    assert.equal(cleared.mock.callCount(), 1);
+  });
+}
+
+test('progress distinguishes service, access, request, malformed and transport failures', async t => {
+  let response: Response;
+  t.mock.method(globalThis, 'fetch', async () => { if (!response) throw new TypeError(); return response; });
+  await assert.rejects(client.progress({}, lifetime), { kind: 'network' });
+  response = new Response('bad json');
+  await assert.rejects(client.progress({}, lifetime), { kind: 'invalid' });
+  for (const [status, code, kind] of [[401,'ACCESS_DENIED','launch'], [403,'ACCESS_DENIED','launch'],
+    [403,'SERVICE_UNAVAILABLE','learner'], [400,'INVALID_REQUEST','request'], [404,'UNKNOWN_ID','missing'],
+    [404,'NOT_FOUND','unavailable'], [503,'SERVICE_UNAVAILABLE','temporary'], [503,'OTHER','unavailable']] as const) {
+    response = Response.json({ error: { code, message: 'Progress is unavailable.' } }, { status });
+    await assert.rejects(client.progress({}, lifetime), { kind });
+  }
+});
+
+test('progress timer aborts a live read and never accepts a late response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let signal: AbortSignal;
+  let finish: (response: Response) => void;
+  t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+    signal = init.signal!;
+    return new Promise<Response>(resolve => { finish = resolve; });
+  });
+  const pending = client.progress({}, lifetime);
+  t.mock.timers.tick(5000);
+  assert.ok(signal!.aborted);
+  finish!(Response.json(emptyProgress));
+  await assert.rejects(pending, { kind: 'timeout' });
+});
