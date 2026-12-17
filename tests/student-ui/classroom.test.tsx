@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Classroom, ExchangeView, TeachingResult } from '../../src/student/classroom/Classroom';
 import { SessionAction } from '../../src/student/catalog/CatalogExplorer';
 import type { ClassroomContext, SessionState } from '../../src/student/classroom/sessionState';
+import { createTeachingOwner, type Established } from '../../src/student/classroom/teachingState';
+import { createEducationClient } from '../../src/student/api/educationClient';
 import { selectDestination } from '../../src/student/navigation';
 
 const chapter = { chapterId: 'demo:chapter:c', label: 'Chapter A' } as const;
@@ -18,7 +20,7 @@ const noop = () => {};
 test('classroom route requires establishment and static presentation uses public context', () => {
   assert.equal(selectDestination('Subjects', 'Classroom'), 'Subjects');
   assert.equal(selectDestination('Subjects', 'Classroom', true), 'Classroom');
-  const html = renderToStaticMarkup(<Classroom back={noop} teacher={<figure>Synthetic teacher placeholder</figure>}
+  const html = renderToStaticMarkup(<Classroom back={noop}
     state={{ status: 'established', context, session: { topicId: topic.topicId, requestedLanguage: 'en',
       sessionId: 'session:00000000-0000-4000-8000-000000000001', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' } }}/>);
   for (const label of ['Subject A', 'Chapter A', 'Topic B', 'Comparison', 'Back to topic', 'Synthetic teacher placeholder',
@@ -81,4 +83,46 @@ test('one exchange shows the original message, exact recovery control and valida
       explanationReview: 'system_fallback', verifiedRefs: [] } }} retry={noop}/>);
   for (const part of ['Message delivered.', 'System-provided fallback guidance','Language fallback','&lt;reply&gt;','lang="mr"']) assert.ok(html.includes(part));
   assert.doesNotMatch(html, /private|Retry exact message/);
+});
+
+test('Classroom uses the current owner, without new requests or restored guidance', async t => {
+  const room: Established = { status: 'established', context: { ...context, detail: { ...context.detail,
+    objectives: [{ topicId: topic.topicId, objectiveId: 'demo:objective:o', description: 'Observe' }] } },
+    session: { topicId: topic.topicId, requestedLanguage: 'en', sessionId: 'session:00000000-0000-4000-8000-000000000001',
+      state: 'active', startedAt: '2026-01-01T00:00:00.000Z' } };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = url.split('/').at(-1)!;
+    calls.push(path);
+    if (path === 'questions') return Response.json({ questionId: 'demo:question:q', objectiveId: 'demo:objective:o',
+      questionIssueId: 'issue:00000000-0000-4000-8000-000000000003', prompt: 'Observe', answerKind: 'text' });
+    return Response.json({ schemaVersion: 1, topicId: topic.topicId, sessionId: room.session.sessionId,
+      requestedLanguage: 'en', responseLanguage: 'en', languageFallback: false, explanation: 'Previous <guidance>',
+      intent: 'redirect', state: 'ready', explanationReview: 'system_fallback', verifiedRefs: [],
+      turnId: 'turn:00000000-0000-4000-8000-000000000002' });
+  });
+  const teaching = createTeachingOwner(room, createEducationClient('test-only', new AbortController().signal));
+  t.after(() => teaching.dispose());
+  const render = (state = room) => renderToStaticMarkup(<Classroom state={state} teaching={teaching} practice={noop} back={noop}/>);
+  assert.doesNotMatch(render(), /Preparing a response/);
+  assert.deepEqual(calls, []);
+  for (const start of [() => teaching.start('demo:concept:c'), () => teaching.start('demo:concept:c', 1),
+    () => teaching.conversation!.send('Question')]) {
+    const pending = start();
+    const html = render();
+    assert.match(html, /class="preparing">Preparing a response\./);
+    assert.doesNotMatch(html, /role="status">Preparing a response/);
+    assert.equal(render(), html);
+    assert.doesNotMatch(render({ ...room }), /Preparing a response|Previous &lt;guidance/);
+    await pending;
+    assert.doesNotMatch(render(), /Preparing a response/);
+    assert.match(render(), /Previous &lt;guidance&gt;/);
+  }
+  const issuing = teaching.practice!.issue();
+  assert.doesNotMatch(render(), /Preparing a response|Previous &lt;guidance/);
+  await issuing;
+  assert.match(render(), /Classroom guidance is paused/);
+  assert.match(render(), /Synthetic teacher placeholder/);
+  assert.doesNotMatch(render(), /Preparing a response|Previous &lt;guidance|Observe<\/figcaption>/);
+  assert.deepEqual(calls, ['teaching', 'teaching', 'messages', 'questions']);
 });

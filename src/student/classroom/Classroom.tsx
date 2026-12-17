@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { TeacherCharacter } from '../character/TeacherCharacter';
+import { characterState } from '../character/characterState';
 import type { SessionState } from './sessionState';
 
 import type { PostMessageResponse, RequestTeachingRequest } from '../../../shared/education/contracts.v1';
@@ -66,13 +68,14 @@ export function TeachingResult({ state }: { state: TeachingState }) {
   return <p role="alert">{hint && requested + ' '}{'contentUnavailable' in state && state.contentUnavailable && 'Teaching content is unavailable. '}{messages[state.status]}</p>;
 }
 
-export function Classroom({ state, teacher, back, teaching, practice }: {
+export function Classroom({ state, teacher, back, teaching: owner, practice }: {
   practice?: () => void;
-  state: Extract<SessionState, { status: 'established' }>; teaching?: ReturnType<typeof createTeachingOwner>; teacher: React.ReactNode; back: () => void;
+  state: Extract<SessionState, { status: 'established' }>; teaching?: ReturnType<typeof createTeachingOwner>; teacher?: React.ReactNode; back: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   const { page, detail } = state.context;
+  const teaching = owner?.classroom === state ? owner : undefined;
   const result = useSyncExternalStore(teaching?.subscribe ?? noSubscribe, teaching?.snapshot ?? unavailable, teaching?.snapshot ?? unavailable);
   const [draft, setDraft] = useState('');
   const available = canStartOperation(result);
@@ -84,7 +87,11 @@ export function Classroom({ state, teacher, back, teaching, practice }: {
     <p>{page.subject.label} / {page.chapter.label}</p>
     <h1 ref={heading} tabIndex={-1}>{detail.title}</h1>
     <p role="status">Classroom session established.</p>
-    <div className="classroom-panels">{teacher}<section><h2>Concept guidance</h2>
+    <div className="classroom-panels">
+      {teacher === undefined
+        ? <TeacherCharacter presentation={characterState(result)}/>
+        : teacher}
+      <section><h2>Concept guidance</h2>
       {detail.concepts.length ? <div className="teaching-controls">
         <label>Choose a concept<select value={choice} disabled={!available} onChange={e => setChoice(e.target.value)}>
           <option value="">Select a concept</option>
