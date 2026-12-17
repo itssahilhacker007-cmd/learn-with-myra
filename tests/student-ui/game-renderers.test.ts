@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectRenderer } from '../../src/student/activities/gameRenderers';
+import type { Established } from '../../src/student/classroom/teachingState';
+import { selectRenderer, supportsLamp, lamp as mapping } from '../../src/student/activities/gameRenderers';
 
 const base = { questionId: 'demo:question:observe', objectiveId: 'demo:objective:describe-light',
   prompt: 'Describe the model.', answerKind: 'text' };
@@ -69,3 +70,28 @@ for (const [question, collection, key] of [
     }
   });
 }
+
+test('discovery requires every approved classroom relationship, including objective membership', () => {
+  const topic = { topicId: 'demo:topic:lamp-globe-model' as const, title: 'Model', objectiveIds: [mapping.objectiveId] };
+  const chapter = { chapterId: mapping.chapterId, label: 'Lamp' };
+  const objective = { topicId: topic.topicId, objectiveId: mapping.objectiveId, description: 'Observe' };
+  const concept = { topicId: topic.topicId, conceptId: 'demo:concept:light' as const, label: 'Light' };
+  const room: Established = { status: 'established',
+    session: { sessionId: 'session:00000000-0000-4000-8000-000000000001', topicId: topic.topicId,
+      requestedLanguage: 'en', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' },
+    context: { page: { level: 'topic', topic, chapter, subject: { subjectId: mapping.subjectId, label: 'Science', chapters: [chapter] } },
+      detail: { ...topic, chapterId: chapter.chapterId, concepts: [concept], objectives: [objective], lessonIds: [], references: [] } } };
+  assert.equal(supportsLamp(room), true);
+  for (const field of ['subject','chapter','topic','objective','session','detail','membership'] as const) {
+    const other = structuredClone(room);
+    const { page, detail } = other.context;
+    if (field === 'subject') page.subject.subjectId = 'demo:subject:history';
+    if (field === 'chapter') page.chapter.chapterId = 'demo:chapter:event-cards';
+    if (field === 'topic') page.topic.topicId = 'demo:topic:event-cards-order';
+    if (field === 'objective') detail.objectives = [];
+    if (field === 'session') other.session.topicId = 'demo:topic:other';
+    if (field === 'detail') detail.chapterId = 'demo:chapter:other';
+    if (field === 'membership') page.topic.objectiveIds = [];
+    assert.equal(supportsLamp(other), false);
+  }
+});

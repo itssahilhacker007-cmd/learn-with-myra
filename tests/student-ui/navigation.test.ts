@@ -45,3 +45,10 @@ test('Practice requires establishment and allows return to classroom', () => {
   assert.equal(selectDestination('Practice', 'Classroom', true), 'Classroom');
   assert.equal(isAvailable('Activities', true), false);
 });
+
+test('Activities needs both an established session and an approved activity', () => {
+  assert.equal(isAvailable('Activities', false, true), false);
+  assert.equal(selectDestination('Home', 'Activities', true, false), 'Home');
+  assert.equal(selectDestination('Classroom', 'Activities', true, true), 'Activities');
+  assert.equal(selectDestination('Activities', 'Home', true, true), 'Home');
+});

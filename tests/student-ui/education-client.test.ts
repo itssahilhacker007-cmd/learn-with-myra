@@ -1,3 +1,6 @@
+import type { StartActivityResponse, CompleteActivityRequest } from '../../shared/education/contracts.v1';
+import { lamp } from '../../src/student/activities/gameRenderers';
+import type { Established } from '../../src/student/classroom/teachingState';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createEducationClient, ReadError } from '../../src/student/api/educationClient';
@@ -680,4 +683,130 @@ test('AP28 late error validation cannot grant clarification', async t => {
     } },
   }) }));
   await assert.rejects(client.answer(teachingSession, assessmentTopic, issued, submission, lifetime), { kind: 'unconfirmed' });
+});
+
+function activityFixture() {
+  const topic = { topicId: 'demo:topic:lamp-globe-model' as const, title: 'Model', objectiveIds: [lamp.objectiveId] };
+  const chapter = { chapterId: lamp.chapterId, label: 'Lamp' };
+  const objective = { topicId: topic.topicId, objectiveId: lamp.objectiveId, description: 'Observe' };
+  const concept = { topicId: topic.topicId, conceptId: 'demo:concept:light' as const, label: 'Light' };
+  const room: Established = { status: 'established',
+    session: { sessionId: 'session:00000000-0000-4000-8000-000000000001', topicId: topic.topicId,
+      requestedLanguage: 'en', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' },
+    context: { page: { level: 'topic', topic, chapter, subject: { subjectId: lamp.subjectId, label: 'Science', chapters: [chapter] } },
+      detail: { ...topic, chapterId: chapter.chapterId, concepts: [concept], objectives: [objective], lessonIds: [], references: [] } } };
+  const question = { questionId: 'demo:question:one' as const, objectiveId: lamp.objectiveId,
+    prompt: 'What do you see?', answerKind: 'text' as const };
+  const run: StartActivityResponse = { sessionId: room.session.sessionId, activityRunId: 'run:00000000-0000-4000-8000-000000000001',
+    gameId: lamp.gameId, activityId: lamp.activityId, questions: [question], state: 'active' };
+  const result = { activityRunId: run.activityRunId, state: 'completed', remainingQuestionIds: [],
+    progressRevision: 0, feedback: 'Recorded.', score: { earned: 1, possible: 1 } };
+  const start = { sessionId: run.sessionId, activityId: lamp.activityId };
+  const request: CompleteActivityRequest = { clientRequestId: crypto.randomUUID(), completion: 'complete',
+    responses: [{ questionId: question.questionId, answer: { kind: 'text', text: '  प्रकाश  ' } }] };
+  function complete(input = request, source = run, signal = lifetime) {
+    const original = { body: JSON.stringify(input), runId: source.activityRunId, started: performance.now(), wallStart: Date.now() };
+    return client.completeActivity(room, source, input, signal, () => true, original, false);
+  }
+  return { room, run, start, request, result, complete };
+}
+
+test('exact authenticated activity routes and bodies reject invalid outbound identities and fields', async t => {
+  const { room, run, start, request, result, complete } = activityFixture();
+  const transport = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const starting = url.endsWith('/start');
+    assert.equal(url, '/api/education/v1/activities/' + (starting ? 'start' : run.activityRunId + '/complete'));
+    assert.deepEqual([init.method, init.mode, init.cache, init.redirect], ['POST','same-origin','no-store','error']);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('x-myra-student-launch'), 'test-only');
+    assert.equal(headers.get('Content-Type'), 'application/json');
+    assert.equal(init.body, JSON.stringify(starting ? start : request));
+    return Response.json(starting ? run : result);
+  });
+  const open = (input: typeof start) => client.startActivity(room, input, lifetime, () => true);
+  assert.deepEqual(await open(start), run);
+  assert.deepEqual(await complete(), result);
+  for (const change of [{ sessionId: 'session:other' }, { activityId: 'demo:activity:cards-practice' }, { extra: 1 }]) {
+    await assert.rejects(open({ ...start, ...change } as typeof start), { kind: 'local' });
+  }
+  const item = request.responses[0];
+  for (const change of [{ clientRequestId: 'x' }, { completion: 'abandoned' }, { score: 1 }, { responses: [] },
+    { responses: [item,item] }, { responses: [{ ...item, questionIssueId: 'x' }] },
+    { responses: [{ ...item, questionId: 'demo:question:foreign' }] },
+    { responses: [{ ...item, answer: { kind: 'text', text: 'A', extra: 1 } }] },
+    { responses: [{ ...item, answer: { kind: 'choice', optionId: 'a' } }] }]) {
+    await assert.rejects(complete({ ...request, ...change } as CompleteActivityRequest), { kind: 'local' });
+  }
+  await assert.rejects(complete(request, { ...run, activityRunId: 'run:invalid' }), { kind: 'local' });
+  assert.equal(transport.mock.callCount(), 2);
+});
+
+test('activity delivery and settlement fail closed on malformed or incoherent HTTP 200', async t => {
+  const { room, run, start, result, request, complete } = activityFixture();
+  let response: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const q = run.questions[0];
+  for (const change of [{ sessionId: 'session:other' }, { activityId: 'demo:activity:other' },
+    { gameId: 'demo:game:cards-practice' }, { activityRunId: 'run:AAAAAAAA-0000-4000-8000-000000000001' },
+    { state: 'completed' }, { renderer: '2d' }, { questions: [] }, { questions: [q,q] },
+    { questions: [{ ...q, expected: 'hidden' }] }, { questions: [{ ...q, objectiveId: 'demo:objective:other' }] }]) {
+    response = { ...run, ...change };
+    await assert.rejects(client.startActivity(room, start, lifetime, () => true), { kind: 'malformed' });
+  }
+  for (const change of [{ activityRunId: 'run:other' }, { state: 'incomplete' }, { remainingQuestionIds: [q.questionId] },
+    { progressRevision: -1 }, { progressRevision: 1.1 }, { score: { earned: 2, possible: 1 } },
+    { score: { earned: -1, possible: 1 } }, { score: { earned: 1, possible: 2 } },
+    { score: { ...result.score, extra: 1 } }, { feedback: ' ' }, { feedback: 'a'.repeat(501) }, { correct: true }]) {
+    response = { ...result, ...change };
+    await assert.rejects(complete(), { kind: 'malformed' });
+  }
+  response = { ...result, score: undefined, feedback: 'a'.repeat(500) };
+  assert.equal((await complete()).score, undefined);
+  const partial = { ...request, completion: 'incomplete' as const, responses: [] };
+  const ended = { ...result, state: 'incomplete', remainingQuestionIds: [q.questionId] };
+  response = ended;
+  await assert.rejects(complete(partial), { kind: 'malformed' });
+  for (const remainingQuestionIds of [[], [q.questionId,q.questionId], ['demo:question:other']]) {
+    response = { ...ended, score: undefined, remainingQuestionIds };
+    await assert.rejects(complete(partial), { kind: 'malformed' });
+  }
+  response = { ...ended, score: undefined };
+  assert.equal((await complete(partial)).state, 'incomplete');
+});
+
+test('activity errors distinguish ambiguous responses, run authority, definition failures and abort', async t => {
+  const { complete, request, run } = activityFixture();
+  const caller = new AbortController();
+  let reply: () => unknown;
+  t.mock.method(globalThis, 'fetch', async () => reply());
+  for (const [status, code, kind] of [[422,'CONTENT_UNAVAILABLE','malformed'], [503,'CONTENT_UNAVAILABLE','definition'],
+    [503,'SERVICE_UNAVAILABLE','service'], [409,'ACTIVITY_ALREADY_COMPLETED','completed'], [409,'BUSY','busy'],
+    [404,'UNKNOWN_ID','missing'], [409,'SESSION_NOT_ACTIVE','inactive'], [401,'ACCESS_DENIED','access'],
+    [415,'INVALID_REQUEST','media'], [413,'INVALID_REQUEST','size'], [409,'IDEMPOTENCY_CONFLICT','conflict']] as const) {
+    reply = () => Response.json({ error: { code, message: 'Unavailable.' } }, { status });
+    await assert.rejects(complete(), { kind });
+  }
+  reply = () => ({ status: 200, json: async () => { caller.abort(); throw new TypeError(); } });
+  await assert.rejects(complete(request, run, caller.signal), { kind: 'cancelled' });
+});
+
+test('received activity bodies cannot turn validation failures into transport loss or late clarification', async t => {
+  const { complete, run, request } = activityFixture();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const caller = new AbortController();
+  let status = 200;
+  const calls = t.mock.method(globalThis, 'fetch', async () => ({ status, json: async () => {
+    if (status === 200) return { get activityRunId() { throw new TypeError(); } };
+    return { error: { code: 'CONTENT_UNAVAILABLE', get message() {
+      now = 12000;
+      return 'Activity answer could not be graded. Please clarify and retry.';
+    } } };
+  } }));
+  await assert.rejects(complete(), { kind: 'malformed' });
+  status = 422;
+  await assert.rejects(complete(), { kind: 'timeout' });
+  caller.abort();
+  await assert.rejects(complete(request, run, caller.signal), { kind: 'cancelled' });
+  assert.equal(calls.mock.callCount(), 2);
 });
