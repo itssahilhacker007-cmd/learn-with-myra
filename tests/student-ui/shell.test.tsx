@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { observeStudentConnection } from '../../src/student/api/studentConnection';
-import { RetainedScreen, StudentApp } from '../../src/student/StudentApp';
+import { navigateStudent, RetainedScreen, StudentApp } from '../../src/student/StudentApp';
 
 const html = renderToStaticMarkup(<StudentApp />);
 test('the shell uses the student document main and names its navigation', () => {
@@ -128,4 +128,27 @@ test('retained learning screens render only the selected visited screen and stay
   visited.Activities = false;
   assert.equal(render('Activities'), '');
   assert.equal(request.mock.callCount(), 0);
+});
+
+test('accepted navigation cancels speech before dashboard retrieval and unavailable destinations do nothing', () => {
+  const events: string[] = [];
+  const speech = { setVisible: (visible: boolean) => events.push(visible ? 'show' : 'hide') };
+  const progress = { open: () => { events.push('get'); return undefined; } };
+  for (const target of ['Settings','Activities','Practice','My Progress'] as const) {
+    assert.equal(navigateStudent(target, false, false, undefined, speech), false);
+  }
+  assert.ok(navigateStudent('Classroom', true, true, progress, speech));
+  assert.deepEqual(events, []);
+  for (const target of ['Home','Subjects','Practice','Activities','My Progress'] as const) {
+    events.length = 0;
+    assert.ok(navigateStudent(target, true, true, progress, speech));
+    assert.deepEqual(events, target === 'My Progress' ? ['hide','get'] : ['hide']);
+  }
+});
+
+test('Back to topic preserves the selected catalog page through guarded navigation', () => {
+  const source = readFileSync(new URL('../../src/student/StudentApp.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes("back={() => go('Subjects', session.context.page)}"));
+  assert.ok(source.includes("if (!navigateStudent(target, established, activities, progress, playback.current)) return;"));
+  assert.ok(!source.includes("setPage('Subjects')"));
 });

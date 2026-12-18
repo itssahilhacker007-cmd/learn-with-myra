@@ -2,7 +2,8 @@ import React from 'react';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Classroom, ExchangeView, TeachingResult } from '../../src/student/classroom/Classroom';
+import type { PlaybackState } from '../../src/student/voice/playbackState';
+import { Classroom, ExchangeView, TeachingResult, SpeechControls } from '../../src/student/classroom/Classroom';
 import { SessionAction } from '../../src/student/catalog/CatalogExplorer';
 import type { ClassroomContext, SessionState } from '../../src/student/classroom/sessionState';
 import { selectDestination } from '../../src/student/navigation';
@@ -88,4 +89,34 @@ test('an Activities callback alone cannot enable unsupported classrooms', () => 
     state={{ status: 'established', context, session: { topicId: topic.topicId, requestedLanguage: 'en',
       sessionId: 'session:00000000-0000-4000-8000-000000000001', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' } }}/>);
   assert.match(html, /disabled=""[^>]*>Activities/);
+});
+
+test('English speech controls retain visible provenance, language fallback and uncertainty association', t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected transport'); });
+  const attempt = { request: { intent: 'explain' as const, conceptId: context.detail.concepts[0].conceptId },
+    topicId: topic.topicId, concept: context.detail.concepts[0], sessionId: 'session:internal' as const };
+  const response = { schemaVersion: 1 as const, sessionId: attempt.sessionId, topicId: topic.topicId,
+    turnId: 'turn:00000000-0000-4000-8000-000000000002' as const, requestedLanguage: 'mr' as const,
+    responseLanguage: 'en' as const, languageFallback: true, intent: 'explain' as const, state: 'uncertain' as const,
+    explanation: 'Light travels.', explanationReview: 'unreviewed_ai' as const, verifiedRefs: [] };
+  const render = (state: PlaybackState) => renderToStaticMarkup(<>
+    <TeachingResult state={{ status: 'delivered', attempt, response }}/>
+    <SpeechControls response={response} playback={{ snapshot: () => state, subscribe: () => noop,
+      listen: async () => assert.fail('Automatic Listen'), stop: noop }}/>
+  </>);
+  for (const [phase, label] of [['ready','Listen to explanation in English'],['requesting','Preparing English audio'],
+    ['decoding','Getting audio ready'],['playing','Playing in English'],['failed','Audio is unavailable']] as const) {
+    const html = render({ phase, turn: response.turnId, message: phase === 'failed' ? 'Audio is unavailable' : undefined });
+    for (const part of ['Light travels.', 'Teaching guidance is uncertain', 'awaiting educational review',
+      'Language fallback', 'may contain mistakes', label]) assert.ok(html.includes(part), part);
+    assert.equal(html.includes('Stop listening'), !['ready','failed'].includes(phase));
+    const id = html.match(/aria-describedby="([^"]+)"/)?.[1];
+    assert.ok(id && html.includes('id="' + id + '"'));
+    assert.equal(html.match(/aria-live="polite"/g)?.length, 1);
+    assert.match(html, /<button type="button"/);
+    assert.doesNotMatch(html, /turn:|session:|<audio/);
+  }
+  assert.doesNotMatch(render({ phase: 'unavailable' }), /<button/);
+  assert.doesNotMatch(render({ phase: 'ready', turn: 'other' }), /<button/);
+  assert.equal(fetch.mock.callCount(), 0);
 });

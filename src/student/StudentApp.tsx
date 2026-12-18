@@ -8,6 +8,8 @@ import { observeStudentConnection, type ConnectionState } from './api/studentCon
 import type { EducationClient } from './api/educationClient';
 import { CatalogExplorer } from './catalog/CatalogExplorer';
 
+import { createPlayback, type Playback } from './voice/playbackState';
+import { createWebAudio } from './voice/webAudio';
 import { createTeachingOwner } from './classroom/teachingState';
 import { Progress } from './progress/Progress';
 import { createProgressOwner } from './progress/progressState';
@@ -62,7 +64,17 @@ export function RetainedScreen({ screen, sessionId, visited, page, children }: {
   return <React.Activity key={sessionId} mode={page === screen ? 'visible' : 'hidden'}>{children}</React.Activity>;
 }
 
+export function navigateStudent(target: Destination, established: boolean, activities: boolean,
+  progress: Pick<ProgressConnection, 'open'> | undefined, playback: Pick<Playback, 'setVisible'> | undefined) {
+  if (!isAvailable(target, established, { connected: !!progress, activities })) return false;
+  if (target !== 'Classroom') playback?.setVisible(false);
+  if (target === 'My Progress') void progress?.open();
+  return true;
+}
+
 export function StudentApp() {
+  const [audio] = useState(() => createWebAudio());
+  const playback = useRef<Playback | undefined>(undefined);
   const [page, setPage] = useState<AvailableDestination>(initialDestination);
   const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressConnection }>({ state: 'connecting' });
   const [owner, setOwner] = useState(() => createSessionOwner());
@@ -71,6 +83,7 @@ export function StudentApp() {
     let activeOwner: ReturnType<typeof createSessionOwner> | undefined;
     let progress: ProgressConnection | undefined;
     const disconnect = observeStudentConnection((state, client) => {
+      playback.current?.dispose();
       progress?.dispose();
       activeOwner?.dispose();
       progress = client ? createProgressOwner(client) : undefined;
@@ -80,7 +93,7 @@ export function StudentApp() {
         setOwner(activeOwner);
       }
     });
-    return () => { progress?.dispose(); disconnect(); activeOwner?.dispose(); };
+    return () => { playback.current?.dispose(); progress?.dispose(); disconnect(); activeOwner?.dispose(); };
   }, []);
   const established = connection.state === 'connected' && session.status === 'established';
   const [teaching, setTeaching] = useState<ReturnType<typeof createTeachingOwner>>();
@@ -88,10 +101,42 @@ export function StudentApp() {
     if (session.status !== 'established' || !connection.client || !connection.progress) return;
     const active = createTeachingOwner(session, connection.client);
     // Subscribe before exposing the owner to any reentrant UI listeners.
-    const detach = connection.progress.observeProgress(active);
+    // observeStudentConnection only accepts a successful synthetic fixture handshake.
+    const speech = createPlayback(connection.client, owner, active, audio, true);
+    playback.current = speech;
+    const progress = connection.progress;
+    const detach = progress.observeProgress(active);
+    const unwatch = progress.subscribe(() => {
+      const snapshot = progress.snapshot();
+      if (snapshot.status === 'unavailable' && (snapshot.reason === 'launch' || snapshot.reason === 'learner')) {
+        speech.accessLost();
+      }
+    });
     setTeaching(active);
-    return () => { detach(); active.dispose(); };
-  }, [session, connection.client, connection.progress]);
+    return () => {
+      playback.current = undefined;
+      speech.dispose();
+      unwatch();
+      detach();
+      active.dispose();
+    };
+  }, [session, owner, connection.client, connection.progress, audio]);
+  React.useLayoutEffect(() => {
+    const speech = playback.current;
+    if (!speech || teaching?.classroom !== session) return;
+    const update = () => speech.setVisible(page === 'Classroom' && !document.hidden);
+    const hide = () => speech.setVisible(false);
+    update();
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', update);
+    return () => {
+      hide();
+      document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', update);
+    };
+  }, [page, session, teaching]);
   const [catalogPage, setCatalogPage] = useState<CatalogPage>({ level: 'catalog' });
   const heading = useRef<HTMLHeadingElement>(null);
   // Keep local form drafts mounted across dashboard visits. The classroom owner stays independent.
@@ -104,12 +149,11 @@ export function StudentApp() {
   const progress = connection.progress;
   const activities = teaching?.classroom === session && !!teaching.activity;
   const eligibility = { connected: !!progress, activities };
-  const go = (target: Destination) => {
-    if (!isAvailable(target, established, eligibility)) return;
+  const go = (target: Destination, catalog?: CatalogPage) => {
+    if (!navigateStudent(target, established, activities, progress, playback.current)) return;
     if (target === 'Classroom' || target === 'Practice' || target === 'Activities') setVisited(old => ({ ...old, [target]: true }));
-    if (target === 'My Progress') void progress?.open();
-    else if (page === 'My Progress') progress?.leave();
-    if (target === 'Subjects') setCatalogPage({ level: 'catalog' });
+    if (target !== 'My Progress' && page === 'My Progress') progress?.leave();
+    if (target === 'Subjects') setCatalogPage(catalog ?? { level: 'catalog' });
     setPage(current => selectDestination(current, target, established, eligibility));
   };
   return <div className="student-shell" lang="en">
@@ -152,10 +196,8 @@ export function StudentApp() {
         </RetainedScreen>}
         {established && <RetainedScreen screen="Classroom" sessionId={session.session.sessionId} visited={visited} page={page}>
           <Classroom activities={() => go('Activities')} practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined}
-            state={session} teacher={<TeacherFigure/>} back={() => {
-              setCatalogPage(session.context.page);
-              setPage('Subjects');
-            }}/>
+            playback={teaching?.classroom === session ? playback.current : undefined}
+            state={session} teacher={<TeacherFigure/>} back={() => go('Subjects', session.context.page)}/>
         </RetainedScreen>}
         <aside className="development"><Info aria-hidden="true"/><div><strong>Internal synthetic development</strong>
           <p>This preview uses example material. Only synthetic learning records are used.</p></div></aside>
