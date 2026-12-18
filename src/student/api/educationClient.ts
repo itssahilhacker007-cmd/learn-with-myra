@@ -426,9 +426,12 @@ async function readSpeechBody(response: Response, signal: AbortSignal, check: ()
       (encoding !== null && encoding.toLowerCase() !== 'identity') ||
       (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))) throw invalid;
   if (audio) {
-    const cache = response.headers.get('cache-control')?.toLowerCase().split(',').map(item => item.trim());
+    const policy = response.headers.get('cache-control');
+    // The speech route uses unquoted directives. Commas inside quotes are not separators.
+    if (!policy || policy.includes('"')) throw invalid;
+    const cache = policy.toLowerCase().split(',').map(item => item.trim());
     if (type !== 'audio/wav' || language?.toLowerCase() !== 'en-us' ||
-        !cache?.includes('no-store') || cache.includes('public')) throw invalid;
+        !cache.includes('no-store') || cache.includes('public')) throw invalid;
   } else if (response.ok || !/^application\/json(?:;\s*charset=utf-8)?$/.test(type)) throw invalid;
 
   // One capped buffer even when a peer sends arbitrarily many small chunks.
