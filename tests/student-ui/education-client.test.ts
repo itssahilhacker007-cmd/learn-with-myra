@@ -970,11 +970,18 @@ test('speech rejects invalid session, turn and extra request fields before dispa
   assert.equal(transport.mock.callCount(), 0);
 });
 
+test('speech rejects an otherwise valid WAV without Cache-Control', async t => {
+  const response = waveResponse();
+  response.headers.delete('Cache-Control');
+  t.mock.method(globalThis, 'fetch', async () => response);
+  await assert.rejects(speech(), { kind: 'media' });
+});
+
 test('speech rejects incorrect status, MIME, encoding, metadata and malformed audio', async t => {
   const queue = ['text/html', 'application/json', 'application/octet-stream', 'audio/mp3', 'audio/wav; charset=utf-8', '']
     .map(type => new Response(syntheticWave(), { headers: { 'Content-Type': type } }));
   for (const [name, value] of [['Content-Encoding','gzip'], ['Content-Range','bytes 0-45/60'], ['Content-Language','mr'],
-    ['Cache-Control','public, max-age=60'],
+    ['Cache-Control','public, max-age=60'], ['Cache-Control','private'], ['Cache-Control','public, no-store'],
     ['Content-Length','-1'], ['Content-Length','45'], ['Content-Length','47'], ['Content-Length','4e1']]) {
     queue.push(new Response(syntheticWave(), { headers: { ...waveHeaders, [name]: value } }));
   }

@@ -428,7 +428,7 @@ async function readSpeechBody(response: Response, signal: AbortSignal, check: ()
   if (audio) {
     const cache = response.headers.get('cache-control')?.toLowerCase().split(',').map(item => item.trim());
     if (type !== 'audio/wav' || language?.toLowerCase() !== 'en-us' ||
-        (cache && (!cache.includes('no-store') || cache.includes('public')))) throw invalid;
+        !cache?.includes('no-store') || cache.includes('public')) throw invalid;
   } else if (response.ok || !/^application\/json(?:;\s*charset=utf-8)?$/.test(type)) throw invalid;
 
   // One capped buffer even when a peer sends arbitrarily many small chunks.
