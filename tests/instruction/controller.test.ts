@@ -169,9 +169,14 @@ test('progressive assistance, approved explanation, honest fallback, terminal co
   const f = await setup(t);
   let view = await f.send(await f.read(await f.session('mr')),start());
   assert.ok(view.display.kind === 'material' && view.display.actualLanguage === 'en' && view.display.fallback);
+  let depth = 0;
   for (const purpose of ['clue','detail','guided_steps']) {
     view = await f.send(view,{kind:'help'});
     assert.ok(view.display.kind === 'material' && view.display.purpose === purpose);
+    depth++;
+    assert.equal(f.db.prepare('SELECT assistance_depth FROM instruction_sessions WHERE session_id=?')
+      .get(view.sessionId)!.assistance_depth, depth);
+    assert.equal(view.controls.includes('help'), depth < 3);
     if (purpose === 'clue') assert.equal(view.display.actualLanguage,'mr');
   }
   assert.ok(!view.controls.includes('help'));
@@ -196,14 +201,36 @@ test('single admitted support detour, restart, no recursive or unrelated support
   assert.deepEqual(support.display,instructionExamples.guidingPrompt.display);
   await f.restart();
   assert.deepEqual(await f.read(),support);
-  const clue = await f.send(support,{kind:'help'});
-  const row = f.db.prepare('SELECT support_objective,detour_relation FROM instruction_sessions').get()!;
-  assert.equal(row.support_objective,light);
-  assert.equal(row.detour_relation,'demo:relation:observe-before-turning');
-  assert.equal((await f.post(f.route,body(clue,{kind:'check'}))).status,409);
-  const restored = await f.send(clue,{kind:'return'});
+  const state = () => f.db.prepare(`SELECT assistance_depth,support_objective,detour_relation
+    FROM instruction_sessions WHERE session_id=?`).get(guide.sessionId)!;
+  assert.equal(state().assistance_depth, 0);
+  let view = support;
+  for (const [level, purpose] of ['clue','detail','guided_steps'].entries()) {
+    assert.ok(view.controls.includes('help'));
+    view = await f.send(view, { kind: 'help' });
+    assert.ok(view.display.kind === 'material' && view.display.purpose === purpose);
+    assert.equal(view.targetObjectiveId, turning);
+    assert.equal(state().assistance_depth, level + 1);
+    assert.equal(state().support_objective, light);
+    assert.equal(state().detour_relation, 'demo:relation:observe-before-turning');
+    assert.equal(view.controls.includes('help'), level < 2);
+    assert.ok(view.controls.includes('return') && !view.controls.includes('check'));
+    if (level === 0) {
+      await f.restart();
+      assert.deepEqual(await f.read(), view);
+    }
+  }
+  for (const kind of ['check','help'] as const) {
+    assert.equal((await f.post(f.route,body(view,{kind}))).status,409);
+  }
+  assert.deepEqual(await f.read(), view);
+  const restored = await f.send(view,{kind:'return'});
+  assert.equal(state().assistance_depth, 0);
+  assert.equal(state().detour_relation, null);
+  assert.equal(state().support_objective, null);
+  assert.equal(restored.targetObjectiveId, turning);
   assert.deepEqual(restored.display,guide.display);
-  assert.equal(restored.revision,clue.revision+1);
+  assert.equal(restored.revision,view.revision+1);
   assert.equal(restored.progressRevision,0);
   assert.ok(!restored.controls.includes('return'));
 });
@@ -379,10 +406,71 @@ test('pending duplicate, disconnect cancellation and fresh retry', async t => {
   assert.equal((await f.send(guide,{kind:'doubt',text:'Again?'})).revision,2);
 });
 
+// Failed generation consumes an identity without advancing the current step.
+async function leaveIdentities(f: Awaited<ReturnType<typeof setup>>, view: InstructionView, remaining: number) {
+  f.mock(async () => { throw Error('Synthetic provider unavailable'); });
+  const count = () => Number(f.db.prepare('SELECT count(*) n FROM instruction_commands WHERE session_id=?')
+    .get(view.sessionId)!.n);
+  for (let used = count(); used < 256 - remaining; used++) {
+    const request = body(view, { kind: 'doubt', text: 'Please clarify.' });
+    assert.equal((await f.ok(await f.post(f.route, request), 503)).error.code, 'MODEL_UNAVAILABLE');
+  }
+  assert.equal(count(), 256 - remaining);
+  const current = await f.read();
+  assert.equal(current.revision, view.revision);
+  assert.equal(current.stepId, view.stepId);
+  return current;
+}
+
+test('two identities at revision one reject a check and retain ordinary completion', async t => {
+  const f = await setup(t);
+  const two = await leaveIdentities(f, await f.begin(), 2);
+  assert.equal(two.revision, 1);
+  assert.ok(two.controls.includes('finish') && !two.controls.includes('check'));
+  assert.equal((await f.post(f.route, body(two, { kind: 'check' }))).status, 409);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM question_issues').get()!.n, 0);
+  const last = await f.send(two, { kind: 'continue' });
+  assert.deepEqual(last.controls, ['finish']);
+  assert.deepEqual(await f.read(), last);
+  assert.equal((await f.post(f.route, body(last, { kind: 'check' }))).status, 409);
+  const terminal = await f.send(last, { kind: 'finish' });
+  assert.equal(terminal.display.kind, 'complete');
+  assert.deepEqual(terminal.controls, []);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM instruction_commands WHERE state='failed'").get()!.n, 253);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM instruction_commands').get()!.n, 256);
+});
+
+test('three identities cover issue, exact once-only reconciliation and finish', async t => {
+  const f = await setup(t);
+  const three = await leaveIdentities(f, await f.begin(), 3);
+  assert.ok(three.controls.includes('check') && three.controls.includes('finish'));
+  const issued = await f.send(three, { kind: 'check' });
+  assert.ok(issued.display.kind === 'assessment');
+  const { questionId, questionIssueId } = issued.display.question;
+  await f.ok(await f.post(f.id+'/answers', { questionId, questionIssueId, clientRequestId:randomUUID(),
+    answer:{kind:'choice',optionId:'marked-side'} }));
+  const recorded = await f.read();
+  assert.deepEqual(recorded.controls, ['continue']);
+  const request = body(recorded, { kind: 'continue' });
+  const last = await f.ok(await f.post(f.route, request));
+  assert.deepEqual(last.controls, ['finish']);
+  assert.deepEqual(await f.ok(await f.post(f.route, request)), last);
+  const exact = f.db.prepare(`SELECT c.consumed_request FROM instruction_checks c
+    JOIN assessment_attempts a USING(learner_id,session_id,issue_id,attempt_id)
+    JOIN assessment_attempt_order o ON o.attempt_id=a.attempt_id AND o.sequence=c.attempt_sequence
+    WHERE c.issue_id=?`).all(questionIssueId);
+  assert.deepEqual(exact.map(row => row.consumed_request), [request.clientRequestId]);
+  const terminal = await f.send(last, { kind: 'finish' });
+  assert.equal(terminal.display.kind, 'complete');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM instruction_commands').get()!.n, 256);
+});
+
 test('revision 127 reserves completion and final assessment reconciliation commits at 128', async t => {
   const f = await setup(t);
   let v = await f.begin();
   while (v.revision < 126) v = await f.send(v,{kind:'continue'});
+  v = await leaveIdentities(f, v, 2);
+  assert.ok(v.controls.includes('check'));
   const issued = await f.send(v,{kind:'check'});
   assert.ok(issued.display.kind === 'assessment');
   const q = issued.display.question;

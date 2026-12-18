@@ -80,7 +80,8 @@ function snapshot(e: Environment) {
       allowed.push('help');
     }
     if (support) allowed.push('return');
-    else if (question(target)) allowed.push('check');
+    // Reserve issue, reconciliation and finish. At revision 126 reconciliation itself completes.
+    else if ((slots >= 3 || revision === 126) && question(target)) allowed.push('check');
     allowed.push('finish');
     return allowed;
   }

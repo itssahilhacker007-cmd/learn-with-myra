@@ -62,9 +62,10 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
       if ((r.kind==='return' && state?.stage!=='detour') || m.scope.objectiveId!==(support?.objective??r.objective)
         || (support?.concept && m.scope.conceptId!==support.concept)
         || !resolveMaterial(db,owner,index,sessionId,m.scope.objectiveId,m.id,now,action.alternate)) throw Error('Material out of scope');
-      advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,
-        depth:r.kind==='help'?Math.min(3,(state?.assistance_depth??0)+1):
-          r.kind==='return' || action.relation ? 0 : state?.assistance_depth ?? 0,
+      let depth = state?.assistance_depth ?? 0;
+      if (action.relation || r.kind === 'return') depth = 0;
+      else if (r.kind === 'help') depth = Math.min(3, depth + 1);
+      advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,depth,
         locator:{kind:'material',id:m.id,seal:materialSeal(index,m)}});
       recordExposure(db,l.learner,m.scope.objectiveId,index.digest,m.exposure,now);
     } else if (action.type==='issue') {
