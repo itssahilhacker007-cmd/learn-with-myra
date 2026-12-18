@@ -926,3 +926,233 @@ test('received activity bodies cannot turn validation failures into transport lo
   await assert.rejects(complete(request, run, caller.signal), { kind: 'cancelled' });
   assert.equal(calls.mock.callCount(), 2);
 });
+
+const speechInput = { turnId: 'turn:00000000-0000-4000-8000-000000000002' } as const;
+function speech(caller = lifetime, current = () => true, api = client) {
+  return api.speech(teachingSession.sessionId, speechInput, caller, current);
+}
+function syntheticWave(length = 46) {
+  const bytes = new Uint8Array(length);
+  bytes.set(Buffer.from('524946460000000057415645666d742010000000010001002256000044ac0000020010006461746100000000', 'hex'));
+  const view = new DataView(bytes.buffer);
+  view.setUint32(4, length - 8, true);
+  view.setUint32(40, length - 44, true);
+  return bytes;
+}
+const waveHeaders = { 'Content-Type': 'audio/wav', 'Content-Language': 'en-US', 'Cache-Control': 'no-store' };
+const waveResponse = () => new Response(syntheticWave(), { headers: waveHeaders });
+
+test('speech sends the exact authenticated turn request once and returns validated bytes', async t => {
+  const transport = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/education/v1/sessions/' + teachingSession.sessionId + '/voice/speech');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.cache, 'no-store');
+    assert.deepEqual(init.headers, { 'Content-Type': 'application/json', 'x-myra-student-launch': 'test-only' });
+    assert.equal(init.body, JSON.stringify(speechInput));
+    return waveResponse();
+  });
+  assert.equal(transport.mock.callCount(), 0);
+  assert.deepEqual(await speech(), syntheticWave());
+  assert.equal(transport.mock.callCount(), 1);
+});
+
+test('speech rejects invalid session, turn and extra request fields before dispatch', async t => {
+  const transport = t.mock.method(globalThis, 'fetch', async () => waveResponse());
+  for (const id of ['session:bad', teachingSession.sessionId + '/speech', 'turn:bad', 'session:00000000-0000-4000-0000-000000000001']) {
+    await assert.rejects(client.speech(id as typeof teachingSession.sessionId, speechInput, lifetime, () => true), { kind: 'invalid' });
+  }
+  for (const input of [null, {}, { turnId: 'turn:bad' }, { turnId: teachingSession.sessionId },
+    { turnId: speechInput.turnId + '?x' }, { ...speechInput, text: 'arbitrary' }, { ...speechInput, language: 'mr' }]) {
+    await assert.rejects(client.speech(teachingSession.sessionId, input as typeof speechInput, lifetime, () => true), { kind: 'invalid' });
+  }
+  assert.equal(transport.mock.callCount(), 0);
+});
+
+test('speech rejects incorrect status, MIME, encoding, metadata and malformed audio', async t => {
+  const queue = ['text/html', 'application/json', 'application/octet-stream', 'audio/mp3', 'audio/wav; charset=utf-8', '']
+    .map(type => new Response(syntheticWave(), { headers: { 'Content-Type': type } }));
+  for (const [name, value] of [['Content-Encoding','gzip'], ['Content-Range','bytes 0-45/60'], ['Content-Language','mr'],
+    ['Cache-Control','public, max-age=60'],
+    ['Content-Length','-1'], ['Content-Length','45'], ['Content-Length','47'], ['Content-Length','4e1']]) {
+    queue.push(new Response(syntheticWave(), { headers: { ...waveHeaders, [name]: value } }));
+  }
+  queue.push(new Response(syntheticWave(), { headers: { 'Content-Type': 'audio/wav' } }));
+  queue.push(new Response(null, { headers: waveHeaders }), new Response('invalid', { headers: waveHeaders }));
+  t.mock.method(globalThis, 'fetch', async () => queue.shift() ?? new Response(syntheticWave(), { status: 206, headers: waveHeaders }));
+  while (queue.length) await assert.rejects(speech(), { kind: 'media' });
+  await assert.rejects(speech(), { kind: 'unexpected' });
+});
+
+test('speech accepts exactly 2 MiB with and without a length header through split reads', async t => {
+  const bytes = syntheticWave(2097152);
+  let declared = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const headers = new Headers(waveHeaders);
+    if (declared) headers.set('Content-Length', String(bytes.length));
+    return new Response(new ReadableStream({ start(c) {
+      c.enqueue(bytes.subarray(0, 13)); c.enqueue(bytes.subarray(13)); c.close();
+    } }), { headers });
+  });
+  assert.deepEqual(await speech(), bytes);
+  declared = true;
+  assert.deepEqual(await speech(), bytes);
+});
+
+for (const length of [undefined, '2097152', '2097153']) {
+  test('speech cancels oversized stream at maximum plus one, declared ' + length, async t => {
+    let reads = 0;
+    let cancelled = false;
+    const headers = new Headers(waveHeaders);
+    if (length) headers.set('Content-Length', length);
+    const stream = new ReadableStream({ pull(c) {
+      c.enqueue(++reads === 1 ? syntheticWave(2097152) : new Uint8Array(1));
+    }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    t.mock.method(globalThis, 'fetch', async () => new Response(stream, { headers }));
+    await assert.rejects(speech(), { kind: 'media' });
+    assert.equal(reads, length === '2097153' ? 0 : 2);
+    assert.ok(cancelled);
+  });
+}
+
+test('speech exposes only bounded public error categories and never retries lost responses', async t => {
+  let response: Response | undefined;
+  const transport = t.mock.method(globalThis, 'fetch', async () => {
+    if (!response) throw new TypeError('secret transport detail');
+    return response;
+  });
+  const cases = [[400,'INVALID_REQUEST','invalid'], [401,'ACCESS_DENIED','access'], [403,'SERVICE_UNAVAILABLE','access'],
+    [409,'SESSION_NOT_ACTIVE','inactive'], [409,'BUSY','busy'], [503,'CONTENT_UNAVAILABLE','content'],
+    [503,'SERVICE_UNAVAILABLE','service'], [504,'TIMEOUT','timeout'], [400,'TIMEOUT','unexpected']] as const;
+  for (const [status, code, kind] of cases) {
+    response = Response.json({ error: { code, message: 'secret diagnostics' } }, { status });
+    await assert.rejects(speech(), { kind, message: kind });
+  }
+  for (const raw of ['{', ' '.repeat(4097), '{"error":{"code":"BUSY","message":"secret","internal":1}}']) {
+    response = new Response(raw, { status: 409, headers: { 'Content-Type': 'application/json' } });
+    await assert.rejects(speech(), { kind: 'unexpected', message: 'unexpected' });
+  }
+  response = undefined;
+  await assert.rejects(speech(), { kind: 'transport', message: 'transport' });
+  assert.equal(transport.mock.callCount(), cases.length + 4);
+});
+
+for (const stage of ['prepare', 'dispatch', 'headers', 'body', 'validate', 'wall']) {
+  for (const elapsed of [24999, 25000, 25001]) {
+    test('speech absolute deadline during ' + stage + ' at ' + elapsed, async t => {
+      let now = 0;
+      let wall = 0;
+      const response = waveResponse();
+      t.mock.method(performance, 'now', () => now);
+      t.mock.method(Date, 'now', () => wall);
+      const input = { get turnId() {
+        now = stage === 'prepare' ? elapsed : 5000;
+        return speechInput.turnId;
+      } };
+      const schedule = globalThis.setTimeout;
+      let delay: number | undefined;
+      t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number) => {
+        delay = ms;
+        if (stage === 'dispatch') now = elapsed;
+        return schedule(fn, ms);
+      });
+      if (stage === 'validate') {
+        const read = DataView.prototype.getUint32;
+        t.mock.method(DataView.prototype, 'getUint32', function(this: DataView, i: number, little?: boolean) {
+          if (i === 40) now = elapsed;
+          return read.call(this, i, little);
+        });
+      }
+      const transport = t.mock.method(globalThis, 'fetch', async () => {
+        if (stage === 'headers') now = elapsed;
+        if (stage === 'wall') wall = elapsed;
+        if (stage === 'body') return new Response(new ReadableStream({ pull(c) {
+          now = elapsed;
+          c.enqueue(syntheticWave()); c.close();
+        } }, { highWaterMark: 0 }), { headers: waveHeaders });
+        return response;
+      });
+      const request = client.speech(teachingSession.sessionId, input, lifetime, () => true);
+      if (elapsed < 25000) assert.deepEqual(await request, syntheticWave());
+      else await assert.rejects(request, { kind: 'timeout' });
+      const stopped = (stage === 'prepare' || stage === 'dispatch') && elapsed >= 25000;
+      assert.equal(transport.mock.callCount(), stopped ? 0 : 1);
+      if (stage !== 'prepare' || !stopped) assert.equal(delay, stage === 'prepare' ? 1 : 20000);
+    });
+  }
+}
+
+test('speech prevents cancelled and obsolete dispatch and rejects late successful headers', async t => {
+  const caller = new AbortController();
+  caller.abort();
+  let active = true;
+  const transport = t.mock.method(globalThis, 'fetch', async () => {
+    active = false;
+    return waveResponse();
+  });
+  await assert.rejects(speech(caller.signal), { kind: 'cancelled' });
+  await assert.rejects(speech(lifetime, () => false), { kind: 'cancelled' });
+  assert.equal(transport.mock.callCount(), 0);
+  await assert.rejects(speech(lifetime, () => active), { kind: 'cancelled' });
+  assert.equal(transport.mock.callCount(), 1);
+});
+
+for (const stage of ['caller', 'dispose', 'deadline', 'obsolete']) {
+  test('speech cancels pending body consumption on ' + stage, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(performance, 'now', () => 0);
+    t.mock.method(Date, 'now', () => 0);
+    const caller = new AbortController();
+    const context = new AbortController();
+    let current = true;
+    let cancelled = false;
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ pull(c) { controller = c; started(); },
+      cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    t.mock.method(globalThis, 'fetch', async () => new Response(stream, { headers: waveHeaders }));
+    const request = speech(caller.signal, () => current, createEducationClient('test-only', context.signal));
+    await reading;
+    if (stage === 'deadline') t.mock.timers.tick(25000);
+    if (stage === 'caller') caller.abort();
+    if (stage === 'dispose') context.abort();
+    if (stage === 'obsolete') { current = false; controller.enqueue(syntheticWave()); }
+    await assert.rejects(request, { kind: stage === 'deadline' ? 'timeout' : 'cancelled' });
+    assert.ok(cancelled);
+  });
+}
+
+test('speech aborts in-flight fetch without exposing cancellation details', async t => {
+  const caller = new AbortController();
+  t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+    init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+  }));
+  const pending = speech(caller.signal);
+  caller.abort(new Error('private'));
+  await assert.rejects(pending, { kind: 'cancelled', message: 'cancelled' });
+});
+
+test('speech discards a valid wave when ownership changes during validation', async t => {
+  let current = true;
+  const response = waveResponse();
+  t.mock.method(globalThis, 'fetch', async () => response);
+  const read = DataView.prototype.getUint32;
+  t.mock.method(DataView.prototype, 'getUint32', function(this: DataView, offset: number, little?: boolean) {
+    if (offset === 40) current = false;
+    return read.call(this, offset, little);
+  });
+  await assert.rejects(speech(lifetime, () => current), { kind: 'cancelled' });
+});
+
+test('speech cancels a streamed error as soon as the public envelope cap is exceeded', async t => {
+  let cancelled = false;
+  const body = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(4096)); c.enqueue(new Uint8Array(1)); },
+    cancel() { cancelled = true; } });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, {
+    status: 503, headers: { 'Content-Type': 'application/json' },
+  }));
+  await assert.rejects(speech(), { kind: 'unexpected' });
+  assert.ok(cancelled);
+});

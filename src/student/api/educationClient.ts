@@ -1,3 +1,4 @@
+import { isSpeechWave, MAX_SPEECH_BYTES } from '../voice/wave';
 import { lamp, selectRenderer, supportsLamp } from '../activities/gameRenderers';
 import type { Established } from '../classroom/teachingState';
 import type { StartActivityRequest, StartActivityResponse, CompleteActivityRequest, CompleteActivityResponse,
@@ -385,6 +386,75 @@ export function answerRemaining(clock: MessageRecoveryClock) {
   return 45_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
 }
 
+export type SpeechRequest = Readonly<Pick<RequestTeachingResponse, 'turnId'>>;
+
+export class SpeechError extends Error {
+  constructor(readonly kind: 'invalid' | 'access' | 'inactive' | 'content' | 'busy' | 'service' |
+    'transport' | 'timeout' | 'cancelled' | 'media' | 'unexpected') { super(kind); }
+}
+
+function speechFailure(status: number, bytes: Uint8Array): SpeechError {
+  const unknown = new SpeechError('unexpected');
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch { return unknown; }
+  if (!record(value) || !keysWithin(value, ['error']) || !record(value.error) ||
+      !keysWithin(value.error, ['code', 'message']) || !text(value.error.message, 500)) return unknown;
+  const code = value.error.code;
+  if ([400, 413, 415].includes(status) && code === 'INVALID_REQUEST') return new SpeechError('invalid');
+  if (((status === 401 || status === 403) && code === 'ACCESS_DENIED') ||
+      (status === 403 && code === 'SERVICE_UNAVAILABLE')) return new SpeechError('access');
+  if (status === 404 && code === 'UNKNOWN_ID') return new SpeechError('invalid');
+  if (status === 409 && code === 'SESSION_NOT_ACTIVE') return new SpeechError('inactive');
+  if (status === 409 && code === 'BUSY') return new SpeechError('busy');
+  if (status === 503 && code === 'CONTENT_UNAVAILABLE') return new SpeechError('content');
+  if (status === 503 && code === 'SERVICE_UNAVAILABLE') return new SpeechError('service');
+  if (status === 504 && code === 'TIMEOUT') return new SpeechError('timeout');
+  return unknown;
+}
+
+async function readSpeechBody(response: Response, signal: AbortSignal, check: () => void) {
+  const audio = response.status === 200;
+  const invalid = new SpeechError(audio ? 'media' : 'unexpected');
+  const limit = audio ? MAX_SPEECH_BYTES : 4096;
+  const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+  const length = response.headers.get('content-length');
+  const encoding = response.headers.get('content-encoding');
+  const language = response.headers.get('content-language');
+  if (!response.body || response.redirected || response.headers.has('content-range') ||
+      (encoding !== null && encoding.toLowerCase() !== 'identity') ||
+      (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))) throw invalid;
+  if (audio) {
+    const cache = response.headers.get('cache-control')?.toLowerCase().split(',').map(item => item.trim());
+    if (type !== 'audio/wav' || language?.toLowerCase() !== 'en-us' ||
+        (cache && (!cache.includes('no-store') || cache.includes('public')))) throw invalid;
+  } else if (response.ok || !/^application\/json(?:;\s*charset=utf-8)?$/.test(type)) throw invalid;
+
+  // One capped buffer even when a peer sends arbitrarily many small chunks.
+  const buffer = new Uint8Array(length === null ? limit : Number(length));
+  let used = 0;
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      check();
+      const chunk = await reader.read();
+      check();
+      if (chunk.done) break;
+      if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - used) throw invalid;
+      buffer.set(chunk.value, used);
+      used += chunk.value.byteLength;
+    }
+    if (length !== null && used !== buffer.length) throw invalid;
+    return buffer.subarray(0, used);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -566,6 +636,53 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async speech(sessionId: StartSessionResponse['sessionId'], input: SpeechRequest, caller: AbortSignal,
+      current: () => boolean): Promise<Uint8Array> {
+      const started = performance.now();
+      const wallStart = Date.now();
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+      // The caller aborts on invalidation. Recheck ownership even when a late fetch ignores abort.
+      function check() {
+        let owned = false;
+        try { owned = current(); } catch { throw new SpeechError('cancelled'); }
+        if (!owned || caller.aborted || lifetime.aborted) throw new SpeechError('cancelled');
+        const remaining = 25_000 - Math.max(performance.now() - started, Date.now() - wallStart);
+        if (deadline.signal.aborted || remaining <= 0) throw new SpeechError('timeout');
+        return remaining;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let response: Response | undefined;
+      try {
+        check();
+        if (!issuedId(sessionId, 'session') || !record(input) || !keysWithin(input, ['turnId']) ||
+            !Object.hasOwn(input, 'turnId')) throw new SpeechError('invalid');
+        const { turnId } = input;
+        if (!issuedId(turnId, 'turn')) throw new SpeechError('invalid');
+        const url = '/api/education/v1/sessions/' + sessionId + '/voice/speech';
+        const init: RequestInit = { method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { 'x-myra-student-launch': capability, 'Content-Type': 'application/json' },
+          signal, body: JSON.stringify({ turnId }) };
+        const remaining = check();
+        timer = setTimeout(() => deadline.abort(), remaining);
+        check();
+        response = await fetch(url, init);
+        check();
+        const bytes = await readSpeechBody(response, signal, check);
+        check();
+        if (response.status !== 200) throw speechFailure(response.status, bytes);
+        if (!isSpeechWave(bytes)) throw new SpeechError('media');
+        check();
+        return bytes;
+      } catch (error) {
+        if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {});
+        check();
+        if (error instanceof SpeechError) throw error;
+        throw new SpeechError('transport');
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async startActivity(room: Established, input: StartActivityRequest, caller: AbortSignal, owns: () => boolean) {
       const expires = performance.now() + 8000;
       if (!supportsLamp(room) || room.session.state !== 'active' || !record(input)
