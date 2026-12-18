@@ -593,3 +593,184 @@ test('repeated synchronous creation failures admit no queued Listen and preserve
   }
   assert.ok(audio.available());
 });
+
+test('PB-F04-R1 A disposal during failed publication is final', async t => {
+  const { playback, calls, client, audio } = await setup(t);
+  const speech = t.mock.method(client, 'speech');
+  calls.create = () => { throw new Error('creation'); };
+  let releases = 0;
+  audio.subscribe(() => { releases++; });
+  const phases: string[] = [];
+  playback.subscribe(() => {
+    const { phase } = playback.snapshot();
+    phases.push(phase);
+    if (phase === 'failed') playback.dispose();
+  });
+  await playback.listen(turnId);
+  assert.ok(phases.includes('failed'));
+  const final = playback.snapshot();
+  assert.deepEqual(final, { phase: 'disposed' });
+  playback.dispose();
+  playback.setVisible(false);
+  playback.setVisible(true);
+  await playback.listen(turnId);
+  assert.equal(playback.snapshot(), final);
+  assert.equal(releases, 1);
+  assert.equal(speech.mock.callCount(), 0);
+});
+
+test('PB-F04-R1 B access denial during failed publication disables Listen', async t => {
+  const { playback, calls, client, teaching } = await setup(t);
+  const guard = createCatalogPlaybackGuard();
+  guard.attach(playback);
+  const speech = t.mock.method(client, 'speech');
+  calls.create = () => { throw new Error('creation'); };
+  const failures: boolean[] = [];
+  playback.subscribe(() => {
+    const snapshot = playback.snapshot();
+    if (snapshot.phase !== 'failed') return;
+    failures.push(!!snapshot.disabled);
+    guard.onAccessLost();
+    playback.accessLost();
+    playback.stop();
+  });
+  await playback.listen(turnId);
+  assert.equal(failures[0], false);
+  assert.equal(playback.snapshot().disabled, true);
+  assert.match(playback.snapshot().message ?? '', /Student access has ended/);
+  assert.deepEqual(failures, [false, true]);
+  calls.create = () => {};
+  await playback.listen(turnId);
+  playback.setVisible(false);
+  playback.setVisible(true);
+  calls.turn = 'turn:00000000-0000-4000-8000-000000000005';
+  await teaching.start(conceptId);
+  await playback.listen(calls.turn);
+  assert.equal(playback.snapshot().disabled, true);
+  assert.equal(speech.mock.callCount(), 0);
+  guard.dispose();
+});
+
+for (const change of ['hidden', 'assessment', 'session', 'denied then disposed'] as const) {
+  test('PB-F04-R1 final failure reconciles ' + change, async t => {
+    const { playback, calls, sessions, teaching, events, audio } = await setup(t);
+    const guard = createCatalogPlaybackGuard();
+    guard.attach(playback);
+    calls.create = () => { throw new Error('creation'); };
+    const notices: string[] = [];
+    let issuance: Promise<unknown> | undefined;
+    playback.subscribe(() => {
+      const snapshot = playback.snapshot();
+      notices.push(snapshot.phase);
+      if (snapshot.phase === 'requesting' || snapshot.phase === 'decoding' || snapshot.phase === 'playing') return;
+      if (snapshot.phase === 'failed') {
+        if (change === 'hidden') playback.setVisible(false);
+        if (change === 'session') sessions.dispose();
+        if (change === 'assessment') issuance = teaching.practice!.issue();
+        if (change === 'denied then disposed') {
+          if (snapshot.disabled) playback.dispose();
+          else guard.onAccessLost();
+        }
+      }
+      playback.stop();
+      void playback.listen(turnId);
+      throw new Error('subscriber failure');
+    });
+    await playback.listen(turnId);
+    const terminal = change === 'session' || change === 'denied then disposed';
+    assert.deepEqual(playback.snapshot(), { phase: terminal ? 'disposed' : 'unavailable' });
+    assert.deepEqual(notices, ['requesting', 'failed', ...(change === 'denied then disposed' ? ['failed'] : []),
+      terminal ? 'disposed' : 'unavailable']);
+    if (change === 'assessment') {
+      assert.ok(events.includes('fetch:questions'));
+      await issuance;
+      assert.equal(teaching.snapshot().status, 'assessment');
+      assert.deepEqual(playback.snapshot(), { phase: 'unavailable' });
+    }
+    await tick();
+    assert.ok(audio.available());
+    assert.ok(!events.includes('fetch:speech'));
+    if (change === 'hidden') {
+      calls.create = () => {};
+      playback.setVisible(true);
+      assert.equal(playback.snapshot().phase, 'ready');
+      await playback.listen(turnId);
+      assert.equal(playback.snapshot().phase, 'playing');
+    }
+    guard.dispose();
+  });
+}
+
+test('PB-F04-R1 disposal during Stop detaches before late close and completion', async t => {
+  const { playback, teaching, nodes, events, audio, sessions } = await setup(t);
+  await playback.listen(turnId);
+  const obsolete = nodes[0].onended!;
+  const phases: string[] = [];
+  playback.subscribe(() => {
+    const phase = playback.snapshot().phase;
+    phases.push(phase);
+    if (phase === 'ready') playback.dispose();
+  });
+  playback.stop();
+  const final = playback.snapshot();
+  assert.deepEqual(final, { phase: 'disposed' });
+  obsolete();
+  await tick();
+  assert.ok(audio.available());
+  await teaching.start(conceptId);
+  sessions.dispose();
+  playback.dispose();
+  assert.equal(playback.snapshot(), final);
+  assert.deepEqual(phases, ['ready', 'disposed']);
+  for (const event of ['stop:delivered', 'disconnect', 'close']) {
+    assert.equal(events.filter(item => item === event).length, 1);
+  }
+});
+
+test('PB-F04-R1 visibility oscillation terminates with the latest snapshot', async t => {
+  const { playback, calls, events } = await setup(t);
+  calls.create = () => { throw new Error('creation'); };
+  const observed: string[] = [];
+  let visible = true;
+  playback.subscribe(() => {
+    const phase = playback.snapshot().phase;
+    if (phase === 'requesting') return;
+    observed.push(phase);
+    if (observed.length > 6) return;
+    visible = !visible;
+    playback.setVisible(visible);
+    playback.setVisible(visible);
+    playback.stop();
+    void playback.listen(turnId);
+  });
+  await playback.listen(turnId);
+  assert.deepEqual(observed, ['failed', 'unavailable', 'ready']);
+  assert.equal(visible, false);
+  assert.deepEqual(playback.snapshot(), { phase: 'unavailable' });
+  assert.ok(!events.includes('fetch:speech'));
+});
+
+test('PB-F04-R1 access loss during source release survives close and throwing cleanup', async t => {
+  const { playback, calls, audio, events } = await setup(t);
+  const guard = createCatalogPlaybackGuard();
+  guard.attach(playback);
+  await playback.listen(turnId);
+  const states: string[] = [];
+  playback.subscribe(() => states.push(playback.snapshot().phase));
+  calls.cleanup = () => {
+    guard.onAccessLost();
+    playback.stop();
+    throw new Error('stop failure');
+  };
+  playback.stop();
+  assert.equal(playback.snapshot().disabled, true);
+  assert.match(playback.snapshot().message ?? '', /Student access has ended/);
+  await tick();
+  assert.ok(audio.available());
+  assert.ok(states.length > 0 && states.every(phase => phase === 'failed'));
+  assert.equal(playback.snapshot().disabled, true);
+  await playback.listen(turnId);
+  assert.equal(events.filter(value => value === 'fetch:speech').length, 1);
+  assert.equal(events.filter(value => value === 'disconnect').length, 1);
+  guard.dispose();
+});

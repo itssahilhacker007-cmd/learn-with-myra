@@ -60,18 +60,24 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     state = next;
     for (const notify of listeners) safely(notify);
   }
-  function idle(message?: string) {
+  function idleSnapshot(message?: string): PlaybackState {
     const response = candidate();
-    if (!response) return publish({ phase: disposed ? 'disposed' : 'unavailable' });
+    if (!response) return { phase: disposed ? 'disposed' : 'unavailable' };
     const turn = response.turnId;
     const reason = denied || (blockedTurn === turn ? unavailable : message);
-    publish({ phase: reason ? 'failed' : 'ready', turn, message: reason,
-      disabled: !!denied || blockedTurn === turn || !audio.available() });
+    return { phase: reason ? 'failed' : 'ready', turn, message: reason,
+      disabled: !!denied || blockedTurn === turn || !audio.available() };
   }
-  let resetting = false;
+  let cleanup: { message?: string } | undefined;
   function reset(message?: string) {
-    if (resetting) return;
-    resetting = true;
+    if (cleanup) {
+      // Authority changed inside release or a subscriber. Update readers immediately,
+      // leaving resource retirement and notification to the outer reset.
+      cleanup.message = undefined;
+      state = idleSnapshot();
+      return;
+    }
+    cleanup = { message };
     try {
       const operation = active;
       const resources = handle;
@@ -79,9 +85,21 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
       handle = undefined;
       safely(() => operation?.abort());
       safely(() => resources?.release());
-      idle(message);
+      state = idleSnapshot(cleanup.message);
+      // Notify once per distinct idle presentation in this reset. Even a subscriber
+      // toggling visibility cannot cycle forever. Nested changes always update state.
+      const notified = new Set<string>();
+      while (true) {
+        const next = state;
+        const key = JSON.stringify([next.phase, next.disabled, next.message]);
+        if (notified.has(key)) break;
+        notified.add(key);
+        for (const notify of [...listeners]) if (listeners.has(notify)) safely(notify);
+        if (state === next) break;
+      }
     } finally {
-      resetting = false;
+      cleanup = undefined;
+      if (disposed) listeners.clear();
     }
   }
   const detachTeaching = teaching.subscribe(() => safely(() => {
@@ -101,7 +119,7 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     if (sessions.snapshot() !== room) dispose();
   });
   const detachAudio = audio.subscribe(() => {
-    if (!resetting && !active && !disposed) idle(state.message);
+    if (!cleanup && !active && !disposed) publish(idleSnapshot(state.message));
   });
   function dispose() {
     if (disposed) return;
@@ -111,10 +129,9 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     detachSession();
     detachAudio();
     reset();
-    listeners.clear();
   }
   async function listen(turn: string) {
-    if (resetting) return;
+    if (cleanup) return;
     const activationBudget = audioBudget();
     const response = candidate();
     if (!response || turn !== response.turnId || denied || blockedTurn === turn || active || !audio.available()) return;
@@ -159,7 +176,7 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
       reset();
     },
     accessLost() {
-      if (disposed) return;
+      if (disposed || denied === messages.access) return;
       denied = messages.access;
       reset();
     },
