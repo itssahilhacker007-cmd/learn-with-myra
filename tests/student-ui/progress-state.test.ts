@@ -1,3 +1,4 @@
+import { lamp } from '../../src/student/activities/gameRenderers';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createEducationClient } from '../../src/student/api/educationClient';
@@ -19,6 +20,8 @@ function setup(t: TestContext) {
   const calls: string[] = [];
   const env = {
     key: 'a',
+    activity: async (_path: string, _body: string): Promise<Response> => { throw new Error('Unexpected activity'); },
+    objective: '',
     grade: async () => grade(1),
     bodies: [] as string[],
     answer: async (_signal: AbortSignal) => Response.json(data()),
@@ -27,8 +30,9 @@ function setup(t: TestContext) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const path = url.split('/v1/')[1];
     calls.push(path);
+    if (path.startsWith('activities/')) return env.activity(path, String(init.body));
     if (path.startsWith('progress')) return env.answer(init.signal!);
-    if (path.endsWith('/questions')) return Response.json({ questionId: 'demo:question:a', objectiveId: row(env.key).objectiveId,
+    if (path.endsWith('/questions')) return Response.json({ questionId: 'demo:question:a', objectiveId: env.objective || row(env.key).objectiveId,
       questionIssueId: 'issue:00000000-0000-4000-8000-000000000002', prompt: 'Observe', answerKind: 'text' });
     if (path.endsWith('/answers')) {
       env.bodies.push(String(init.body));
@@ -189,7 +193,7 @@ async function practice(t: TestContext, key: 'a' | 'b' = 'a') {
       detail: { ...topic, chapterId: chapter.chapterId, concepts: [], lessonIds: [], references: [],
         objectives: [{ topicId, objectiveId: `demo:objective:${key}`, description: 'Observe' }] } } };
   const teaching = createTeachingOwner(room, context.client);
-  const detach = context.owner.observeGrades(teaching);
+  const detach = context.owner.observeProgress(teaching);
   t.after(() => { detach(); teaching.dispose(); });
   await teaching.practice!.issue();
   const ready = teaching.snapshot();
@@ -478,3 +482,230 @@ test('synchronous navigation and reentry see the raised floor before later grade
   assert.equal(calls.filter(p => p.startsWith('progress')).length, 2);
   assert.equal(env.bodies.length, 1);
 });
+
+function combined(t: TestContext) {
+  const context = setup(t);
+  const { client, env, owner } = context;
+  const chapter = { chapterId: lamp.chapterId, label: 'Lamp' };
+  const topic = { topicId: lamp.topicId, title: 'Lamp', objectiveIds: [lamp.objectiveId] };
+  const room: Established = { status: 'established',
+    session: { sessionId: 'session:00000000-0000-4000-8000-000000000001', topicId: lamp.topicId,
+      requestedLanguage: 'en', state: 'active', startedAt: '2026-01-01T00:00:00.000Z' },
+    context: { page: { level: 'topic', topic, chapter, subject: { subjectId: lamp.subjectId, label: 'Science', chapters: [chapter] } },
+      detail: { ...topic, chapterId: chapter.chapterId, concepts: [], lessonIds: [], references: [],
+        objectives: [{ topicId: lamp.topicId, objectiveId: lamp.objectiveId, description: 'Observe' }] } } };
+  const teaching = createTeachingOwner(room, client);
+  const detach = owner.observeProgress(teaching);
+  t.after(() => { detach(); teaching.dispose(); });
+  const activity = teaching.activity!;
+  const questionId = 'demo:question:one';
+  const activityRunId = 'run:00000000-0000-4000-8000-000000000001';
+  const bodies: string[] = [];
+  const run = { sessionId: room.session.sessionId, activityRunId, gameId: lamp.gameId, activityId: lamp.activityId,
+    questions: [{ questionId, objectiveId: lamp.objectiveId, prompt: 'Observe', answerKind: 'text' }], state: 'active' };
+  const result = (progressRevision: number, incomplete = false) => Response.json({ activityRunId, progressRevision,
+    state: incomplete ? 'incomplete' : 'completed', feedback: 'Recorded', remainingQuestionIds: incomplete ? [questionId] : [],
+    ...(!incomplete && { score: { earned: 1, possible: 1 } }) });
+  const transport = { start: async () => Response.json(run), finish: async () => result(1) };
+  env.objective = lamp.objectiveId;
+  env.activity = async (path, body) => {
+    if (path === 'activities/start') return transport.start();
+    bodies.push(body);
+    return transport.finish();
+  };
+  async function edit() {
+    await activity.start();
+    const opened = teaching.snapshot();
+    assert.ok(opened.status === 'activity' && opened.phase === 'active');
+    activity.edit(opened.run, questionId, 'Light');
+    const draft = teaching.snapshot();
+    assert.ok(draft.status === 'activity' && draft.phase === 'active');
+    return draft;
+  }
+  async function complete(revision: number, incomplete = false) {
+    transport.finish = async () => result(revision, incomplete);
+    if (incomplete) {
+      await activity.start();
+      const state = teaching.snapshot();
+      assert.ok(state.status === 'activity' && state.phase === 'active');
+      await activity.confirmIncomplete(state);
+    } else await activity.finish(await edit());
+    const settled = teaching.snapshot();
+    assert.ok(settled.status === 'activity' && settled.phase === 'terminal');
+    assert.equal(settled.result.progressRevision, revision);
+    assert.equal(settled.result.state, incomplete ? 'incomplete' : 'completed');
+  }
+  async function assess(revision: number) {
+    env.grade = async () => grade(revision);
+    await teaching.practice!.issue();
+    const state = teaching.snapshot();
+    assert.ok(state.status === 'assessment' && state.phase === 'ready');
+    await teaching.practice!.submit(state.question, { kind: 'text', text: 'Observation' });
+    const settled = teaching.snapshot();
+    assert.ok(settled.status === 'assessment' && settled.phase === 'graded');
+    assert.equal(settled.result.progressRevision, revision);
+  }
+  return { ...context, activity, teaching, transport, result, bodies, edit, complete, assess };
+}
+
+test('activity advances the floor before a pending older dashboard GET resolves', async t => {
+  const { owner, env, complete } = combined(t);
+  const pending = deferred<Response>();
+  const started = deferred<void>();
+  env.answer = () => { started.resolve(); return pending.promise; };
+  const read = owner.open();
+  await started.promise;
+  await complete(4);
+  pending.resolve(Response.json(data(3)));
+  await read;
+  const stale = owner.snapshot();
+  assert.ok(stale.status === 'unavailable' && stale.reason === 'stale');
+});
+
+for (const incomplete of [false, true]) {
+  test('terminal activity invalidates visible records synchronously, incomplete=' + incomplete, async t => {
+    const { owner, teaching, complete, env, calls } = combined(t);
+    await owner.open();
+    let observed = false;
+    teaching.subscribe(() => {
+      const state = teaching.snapshot();
+      if (state.status === 'activity' && state.phase === 'terminal') observed = owner.snapshot().status === 'unavailable';
+    });
+    await complete(3, incomplete);
+    assert.ok(observed);
+    const stale = owner.snapshot();
+    assert.ok(stale.status === 'unavailable' && stale.reason === 'stale' && stale.view && !stale.view.hasRecords);
+    assert.equal(calls.filter(p => p.startsWith('progress')).length, 1);
+    env.answer = async () => Response.json(data(2));
+    await owner.select(history);
+    const other = owner.snapshot();
+    assert.ok(other.status === 'unavailable' && other.reason === 'stale');
+  });
+}
+for (const activityFirst of [true, false]) {
+  test('grade and activity share a learner floor, activity first=' + activityFirst, async t => {
+    const { owner, env, complete, assess } = combined(t);
+    const [first, second] = activityFirst ? [complete, assess] : [assess, complete];
+    await first(4);
+    env.answer = async () => Response.json(data(4));
+    await owner.open();
+    assert.equal(owner.snapshot().status, 'ready');
+    await second(5);
+    await owner.refresh();
+    const stale = owner.snapshot();
+    assert.ok(stale.status === 'unavailable' && stale.reason === 'stale');
+  });
+}
+for (const revision of [0, 5]) {
+  test('equal activity revision preserves verified view and ignores score ' + revision, async t => {
+    const { owner, env, complete } = combined(t);
+    env.answer = async () => Response.json(data(revision));
+    await owner.open();
+    const view = owner.snapshot();
+    assert.equal(view.status, 'ready');
+    await complete(revision);
+    assert.equal(owner.snapshot(), view);
+  });
+}
+
+test('dashboard visits preserve unresolved start, drafts, exact recovery and the higher floor', async t => {
+  const { teaching, activity, owner, env, transport, result, bodies, calls } = combined(t);
+  const start = transport.start;
+  transport.start = async () => { throw new TypeError(); };
+  await activity.start();
+  const unknown = teaching.snapshot();
+  assert.ok(unknown.status === 'activity' && unknown.phase === 'unknown');
+  await owner.open();
+  owner.leave();
+  assert.equal(teaching.snapshot(), unknown);
+  transport.start = start;
+  await activity.recoverStart();
+  const active = teaching.snapshot();
+  assert.ok(active.status === 'activity' && active.phase === 'active');
+  activity.edit(active.run, active.run.questions[0].questionId, 'Light');
+  const draft = teaching.snapshot();
+  assert.ok(draft.status === 'activity' && draft.phase === 'active');
+  await owner.open();
+  owner.leave();
+  assert.equal(teaching.snapshot(), draft);
+  assert.equal(draft.drafts.get(active.run.questions[0].questionId), 'Light');
+  transport.finish = async () => { throw new TypeError(); };
+  await activity.finish(draft);
+  const lost = teaching.snapshot();
+  assert.ok(lost.status === 'activity' && lost.phase === 'lost');
+  assert.ok(Object.isFrozen(lost.submission.request));
+  env.answer = async () => Response.json(data(9));
+  await owner.open();
+  const newer = owner.snapshot();
+  assert.equal(newer.status, 'ready');
+  assert.equal(teaching.snapshot(), lost);
+  assert.equal(calls.filter(p => p.startsWith('activities/')).length, 3);
+  transport.finish = async () => result(6);
+  await activity.retry();
+  const replay = teaching.snapshot();
+  assert.ok(replay.status === 'activity' && replay.phase === 'terminal' && replay.result.progressRevision === 6);
+  assert.deepEqual(bodies, [lost.submission.body, lost.submission.body]);
+  assert.equal(owner.snapshot(), newer);
+  env.answer = async () => Response.json(data(8));
+  await owner.refresh();
+  const stale = owner.snapshot();
+  assert.ok(stale.status === 'unavailable' && stale.reason === 'stale');
+});
+
+for (const kind of ['malformed', 'unsafe', 'rejected', 'obsolete', 'expired']) {
+  test('non-authoritative activity cannot advance freshness: ' + kind, async t => {
+    const { owner, activity, teaching, edit, transport, result } = combined(t);
+    await owner.open();
+    const view = owner.snapshot();
+    const draft = await edit();
+    const pending = deferred<Response>();
+    transport.finish = () => pending.promise;
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const finishing = activity.finish(draft);
+    if (kind === 'obsolete') teaching.dispose();
+    if (kind === 'expired') now = 12000;
+    pending.resolve(kind === 'rejected' ? Response.json({ error: { code: 'INVALID_REQUEST' } }, { status: 400 })
+      : result(kind === 'malformed' ? -1 : kind === 'unsafe' ? Number.MAX_SAFE_INTEGER + 1 : 100));
+    await finishing;
+    const state = teaching.snapshot();
+    assert.ok(state.status !== 'activity' || state.phase !== 'terminal');
+    assert.equal(owner.snapshot(), view);
+    await owner.refresh();
+    assert.equal(owner.snapshot().status, 'ready');
+  });
+}
+
+test('a new authenticated context has an independent floor and disposed observers stay detached', async t => {
+  const { owner, complete, create } = combined(t);
+  await complete(8);
+  owner.dispose();
+  const next = create();
+  await next.open();
+  assert.equal(next.snapshot().status, 'ready');
+  assert.equal(owner.snapshot().status, 'disposed');
+  next.dispose();
+});
+
+for (const elapsed of [39999, 40000]) {
+  test('dashboard navigation preserves the original activity recovery cutoff at ' + elapsed, async t => {
+    const { activity, edit, teaching, owner, bodies, transport, result } = combined(t);
+    let now = 100;
+    t.mock.method(performance, 'now', () => now);
+    transport.finish = async () => { throw new TypeError(); };
+    await activity.finish(await edit());
+    const lost = teaching.snapshot();
+    assert.ok(lost.status === 'activity' && lost.phase === 'lost');
+    now += 20000;
+    await owner.open();
+    owner.leave();
+    assert.equal(teaching.snapshot(), lost);
+    now = lost.submission.started + elapsed;
+    transport.finish = async () => result(4);
+    await activity.retry();
+    const state = teaching.snapshot();
+    assert.ok(state.status === 'activity');
+    assert.equal(state.phase, elapsed === 40000 ? 'closed' : 'terminal');
+    assert.deepEqual(bodies, Array(elapsed === 40000 ? 1 : 2).fill(lost.submission.body));
+  });
+}

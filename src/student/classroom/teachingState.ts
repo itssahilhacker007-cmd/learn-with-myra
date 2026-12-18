@@ -1,3 +1,5 @@
+import { supportsLamp } from '../activities/gameRenderers';
+import { activityActions, type ActivityState } from '../activities/activityState';
 import type { Concept, RequestTeachingResponse, SessionId, TopicId } from '../../../shared/education/contracts.v1';
 import { type EducationClient, type TeachingInput, TeachingError } from '../api/educationClient';
 import { assessmentActions, type AssessmentState } from '../practice/assessmentState';
@@ -21,14 +23,15 @@ export function canExplain(status: TeachingState['status']) {
   return ['idle', 'delivered', 'local', 'rejected'].includes(status);
 }
 
-export type ClassroomOperation = TeachingState | ConversationState | AssessmentState;
+export type ClassroomOperation = TeachingState | ConversationState | AssessmentState | ActivityState;
 
 export function canStartOperation(state: ClassroomOperation) {
+  if (state.status === 'activity') return state.phase === 'terminal' || state.phase === 'rejected';
   if (state.status === 'assessment') return state.phase === 'graded';
   return state.status === 'message' ? ['local', 'rejected', 'delivered'].includes(state.outcome) : canExplain(state.status);
 }
 
-export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'teach'> & Partial<Pick<EducationClient, 'message' | 'question' | 'answer'>>) {
+export function createTeachingOwner(classroom: Established, client: Pick<EducationClient, 'teach'> & Partial<Pick<EducationClient, 'message' | 'question' | 'answer' | 'startActivity' | 'completeActivity'>>) {
   const lifetime = new AbortController();
   const listeners = new Set<() => void>();
   let state: ClassroomOperation = { status: 'idle' };
@@ -44,7 +47,12 @@ export function createTeachingOwner(classroom: Established, client: Pick<Educati
   const practice = client.question && client.answer && assessmentActions(classroom,
     { question: client.question, answer: client.answer }, lifetime.signal, () => canStartOperation(state),
     () => state.status === 'assessment' ? state : undefined, publish);
+  const activity = client.startActivity && client.completeActivity && classroom.session.state === 'active'
+    && supportsLamp(classroom) ? activityActions(classroom,
+      { startActivity: client.startActivity, completeActivity: client.completeActivity }, lifetime.signal,
+      () => canStartOperation(state), () => state.status === 'activity' ? state : undefined, publish) : undefined;
   return {
+    activity,
     practice,
     conversation,
     classroom,

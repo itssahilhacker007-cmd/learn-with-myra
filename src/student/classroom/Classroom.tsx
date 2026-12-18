@@ -66,7 +66,8 @@ export function TeachingResult({ state }: { state: TeachingState }) {
   return <p role="alert">{hint && requested + ' '}{'contentUnavailable' in state && state.contentUnavailable && 'Teaching content is unavailable. '}{messages[state.status]}</p>;
 }
 
-export function Classroom({ state, teacher, back, teaching, practice }: {
+export function Classroom({ state, teacher, back, teaching, practice, activities }: {
+  activities?: () => void;
   practice?: () => void;
   state: Extract<SessionState, { status: 'established' }>; teaching?: ReturnType<typeof createTeachingOwner>; teacher: React.ReactNode; back: () => void;
 }) {
@@ -99,9 +100,11 @@ export function Classroom({ state, teacher, back, teaching, practice }: {
         <button type="button" className="secondary" disabled={!selected || !available}
           onClick={() => selected && teaching?.start(selected.conceptId, level)}>Get a hint</button>
       </div> : <p>No concepts are listed for explanation.</p>}
-      {result.status !== 'message' && result.status !== 'assessment' && <TeachingResult state={result}/>}
+      {result.status !== 'message' && result.status !== 'assessment' && result.status !== 'activity' && <TeachingResult state={result}/>}
 
     </section></div>
+    {result.status === 'activity' && !available && <p role="status">Classroom guidance and Practice are paused.
+      Return to Activities to check your run.</p>}
     {result.status === 'assessment' && !available && <p role="status">{result.phase === 'inactive'
       ? 'This session is inactive.' : 'Classroom guidance is paused. Return to Practice to view your question or submission status.'}</p>}
     <section className="conversation"><h2>Ask MISS. MYRA</h2>
@@ -122,7 +125,8 @@ export function Classroom({ state, teacher, back, teaching, practice }: {
       <li key={o.objectiveId}>{o.description}</li>)}</ul></section>}
     {!!detail.concepts.length && <section><h2>Concepts</h2><ul>{detail.concepts.map(c =>
       <li key={c.conceptId}>{c.label}</li>)}</ul></section>}
-    <section><h2>Learning tools</h2><div className="classroom-tools"><button type="button" className="secondary" onClick={practice} disabled={!practice || !teaching?.practice}>Practice</button>
-      <button disabled type="button" className="secondary">Activities</button></div></section>
+    <section><h2>Learning tools</h2><div className="classroom-tools"><button type="button" className="secondary" onClick={practice} disabled={!practice || !teaching?.practice || (result.status === 'activity' && !available)}>Practice</button>
+      <button disabled={!activities || !teaching?.activity || (!available && result.status !== 'activity')}
+        type="button" className="secondary" onClick={activities}>Activities</button></div></section>
   </section>;
 }

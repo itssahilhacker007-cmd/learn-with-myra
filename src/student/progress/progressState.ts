@@ -76,12 +76,13 @@ export function createProgressOwner(client: Reads) {
     signatures.clear();
     return true;
   }
-  function observeGrades(teaching: ReturnType<typeof createTeachingOwner>) {
+  function observeProgress(teaching: ReturnType<typeof createTeachingOwner>) {
     detach?.();
     if (state.status === 'disposed') return () => {};
     const unsubscribe = teaching.subscribe(() => {
       const snapshot = teaching.snapshot();
-      if (snapshot.status !== 'assessment' || snapshot.phase !== 'graded') return;
+      if (!(snapshot.status === 'assessment' && snapshot.phase === 'graded') &&
+          !(snapshot.status === 'activity' && snapshot.phase === 'terminal')) return;
       // Commit before notifying subscribers, which may synchronously navigate or refresh.
       if (advance(snapshot.result.progressRevision) && state.status === 'ready') {
         publish({ ...state, status: 'unavailable', reason: 'stale' });
@@ -173,7 +174,7 @@ export function createProgressOwner(client: Reads) {
     }
   }
   return {
-    observeGrades,
+    observeProgress,
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -190,4 +191,4 @@ export function createProgressOwner(client: Reads) {
   };
 }
 
-export type ProgressOwner = Omit<ReturnType<typeof createProgressOwner>, 'observeGrades'>;
+export type ProgressOwner = Omit<ReturnType<typeof createProgressOwner>, 'observeProgress'>;

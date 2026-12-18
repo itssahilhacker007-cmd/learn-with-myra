@@ -1,5 +1,7 @@
 import type { ActivityId, GameId, TopicId, QuestionDelivery, StudentAnswer } from '../../../shared/education/contracts.v1';
 
+import type { Established } from '../classroom/teachingState';
+
 export interface Presentation {
   activityId: ActivityId;
   gameId: GameId;
@@ -7,12 +9,23 @@ export interface Presentation {
   questions: readonly QuestionDelivery[];
 }
 
-const lamp = {
+export const lamp = Object.freeze({
+  subjectId: 'demo:subject:science',
+  chapterId: 'demo:chapter:lamp-globe',
   activityId: 'demo:activity:lamp-practice',
   gameId: 'demo:game:lamp-practice',
   topicId: 'demo:topic:lamp-globe-model',
   objectiveId: 'demo:objective:describe-light',
-} as const;
+} as const);
+
+export function supportsLamp({ session, context: { page, detail } }: Established) {
+  return session.topicId === lamp.topicId && page.subject.subjectId === lamp.subjectId
+    && page.subject.chapters.some(c => c.chapterId === lamp.chapterId)
+    && page.chapter.chapterId === lamp.chapterId && detail.chapterId === lamp.chapterId
+    && page.topic.topicId === lamp.topicId && detail.topicId === lamp.topicId
+    && page.topic.objectiveIds.includes(lamp.objectiveId)
+    && detail.objectives.some(o => o.topicId === lamp.topicId && o.objectiveId === lamp.objectiveId);
+}
 
 type Selection =
   | { kind: 'learning-cards'; label: 'Lamp Practice'; questions: readonly QuestionDelivery[] }

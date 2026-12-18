@@ -211,3 +211,15 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .progress-chapter li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; align-items: baseline; padding: 14px 0; border-top: 1px solid var(--border); }
 .progress-chapter li span { flex: 1 1 20rem; white-space: pre-wrap; }
 .progress-chapter li strong { font-size: .94em; color: var(--action); }
+
+.student-shell .activity, .student-shell .activity :is(.activity-intro, .activity-result, .activity-confirm) {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; max-width: 46rem; overflow-wrap: anywhere;
+}
+.student-shell .activity :is(.activity-intro, .activity-result, .activity-confirm, p[role=alert]) {
+  background: #fffefa; border: 1px solid var(--border); padding: clamp(1rem, 3vw, 1.5rem); border-radius: 1rem;
+}
+.student-shell .activity :is(.activity-confirm, p[role=alert]) { background: var(--hint); }
+.student-shell .activity .activity-buttons { display: flex; gap: .75rem; flex-wrap: wrap; }
+.student-shell .activity > button, .student-shell .activity-intro button { justify-self: start; }
+.student-shell .activity .activity-buttons button:disabled { cursor: default; background: var(--border); color: var(--ink); }
+.student-shell .activity-result p { white-space: pre-wrap; }

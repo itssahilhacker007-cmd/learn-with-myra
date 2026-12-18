@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { observeStudentConnection } from '../../src/student/api/studentConnection';
-import { StudentApp } from '../../src/student/StudentApp';
+import { RetainedScreen, StudentApp } from '../../src/student/StudentApp';
 
 const html = renderToStaticMarkup(<StudentApp />);
 test('the shell uses the student document main and names its navigation', () => {
@@ -111,4 +111,21 @@ for (const outcome of ['success', 'timeout'] as const) {
 test('the initial shell leaves progress disabled and renders no dashboard', () => {
   assert.match(html, /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*My Progress/);
   assert.doesNotMatch(html, /progress-title|Loading your learning record/);
+});
+
+test('retained learning screens render only the selected visited screen and stay silent on dashboard entry', t => {
+  const request = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected transport'); });
+  const visited = { Classroom: true, Practice: true, Activities: true };
+  const screens = ['Classroom', 'Practice', 'Activities'] as const;
+  function render(page: typeof screens[number] | 'My Progress') {
+    return screens.map(screen => renderToStaticMarkup(
+      <RetainedScreen screen={screen} visited={visited} sessionId="synthetic" page={page}>
+        <section>{screen}</section>
+      </RetainedScreen>)).join('');
+  }
+  for (const page of screens) assert.equal(render(page), '<section>' + page + '</section>');
+  assert.equal(render('My Progress'), '');
+  visited.Activities = false;
+  assert.equal(render('Activities'), '');
+  assert.equal(request.mock.callCount(), 0);
 });
