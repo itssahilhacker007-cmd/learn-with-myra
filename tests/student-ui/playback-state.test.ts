@@ -1,3 +1,7 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createRequire } from 'node:module';
+import { createCatalogPlaybackGuard, navigateStudent } from '../../src/student/StudentApp';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createEducationClient } from '../../src/student/api/educationClient';
@@ -34,7 +38,9 @@ async function setup(t: TestContext) {
   const lose = new Set<string>();
   const calls = {
     turn: String(turnId),
+    catalogStatus: 200,
     speech: async () => wav(),
+    create: () => {},
     activate: async () => {},
     decode: async () => ({ length: 1, sampleRate: 22050, numberOfChannels: 1, duration: 1 / 22050 } as AudioBuffer),
     cleanup: () => {},
@@ -61,7 +67,10 @@ async function setup(t: TestContext) {
         return Response.json({ activityRunId, state: complete ? 'completed' : 'incomplete',
           feedback: 'Recorded', progressRevision: 5, remainingQuestionIds: complete ? [] : [questionId] });
       }
-      case 'catalog': return Response.json({ subjects: [{ subjectId: lamp.subjectId, label: 'Science', chapters: [chapter] }] });
+      case 'catalog?language=en':
+      case 'catalog':
+        if (calls.catalogStatus !== 200) return new Response(null, { status: calls.catalogStatus });
+        return Response.json({ subjects: [{ subjectId: lamp.subjectId, label: 'Science', chapters: [chapter] }] });
       case lamp.chapterId: return Response.json({ chapterId: lamp.chapterId, subjectId: lamp.subjectId, title: 'Lamp', topics: [topic] });
       case lamp.topicId: return Response.json(room.status === 'established' ? room.context.detail : {});
       case 'progress?subjectId=demo%3Asubject%3Ascience': return Response.json({ revision: 0, objectives: [], unlockedActivityIds: [] });
@@ -83,6 +92,7 @@ async function setup(t: TestContext) {
   };
   const nodes: { onended: (() => void) | null }[] = [];
   const audio = createWebAudio(() => {
+    calls.create();
     events.push('activate');
     const ctx = {
       state: 'suspended', sampleRate: 22050,
@@ -409,4 +419,177 @@ test('actual session replacement disposes prior speech before a replacement can 
   speech.dispose();
   active.dispose();
   next.dispose();
+});
+
+for (const elapsed of [4999, 5000, 5001, 'stop'] as const) test('PB-F01 speech dispatch handoff ' + elapsed, async t => {
+  const { audio, playback, client } = await setup(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => 0);
+  const speech = t.mock.method(client, 'speech');
+  const open = audio.open;
+  let settled = false;
+  t.mock.method(audio, 'open', (...args: Parameters<typeof open>) => {
+    const handle = open(...args);
+    const activate = handle.activate;
+    handle.activate = async () => {
+      await activate();
+      settled = true;
+      if (elapsed === 'stop') playback.stop();
+      else now = elapsed;
+    };
+    return handle;
+  });
+  await playback.listen(turnId);
+  assert.ok(settled);
+  assert.equal(speech.mock.callCount(), elapsed === 4999 ? 1 : 0);
+});
+
+test('PB-F04 cleanup cannot overwrite reentrant requesting', async t => {
+  const { audio, playback, calls } = await setup(t);
+  // Throw before the factory returns a context. Release then frees the adapter synchronously.
+  calls.create = () => { calls.create = () => {}; throw new Error('creation'); };
+  let attempted = false;
+  let retry: Promise<void> | undefined;
+  let releases = 0;
+  audio.subscribe(() => { releases++; });
+  playback.subscribe(() => {
+    if (!attempted && audio.available()) {
+      attempted = true;
+      playback.stop();
+      retry = playback.listen(turnId);
+    }
+  });
+  await playback.listen(turnId);
+  assert.ok(attempted);
+  assert.equal(releases, 1);
+  assert.equal(playback.snapshot().phase, audio.available() ? 'failed' : 'requesting');
+  await retry;
+  if (audio.available()) await playback.listen(turnId);
+  assert.equal(playback.snapshot().phase, 'playing');
+  playback.stop();
+  playback.stop();
+  await tick();
+  assert.ok(audio.available());
+});
+
+test('late activation cannot publish over a fresh deliberate Listen', async t => {
+  const { playback, calls, events } = await setup(t);
+  const gate = deferred<void>();
+  calls.activate = () => gate.promise;
+  const old = playback.listen(turnId);
+  playback.stop();
+  await old;
+  calls.activate = async () => {};
+  await playback.listen(turnId);
+  gate.resolve();
+  await tick();
+  assert.equal(playback.snapshot().phase, 'playing');
+  assert.equal(events.filter(item => item === 'fetch:speech').length, 1);
+});
+
+for (const status of [401, 403]) test('catalog denial survives navigation, retry and fresh teaching ' + status, async t => {
+  const { playback, sessions, teaching, calls, audio, events, client } = await setup(t);
+  const guard = createCatalogPlaybackGuard();
+  const detach = guard.attach(playback);
+  const original = teaching.snapshot();
+  assert.ok(navigateStudent('Subjects', true, false, undefined, playback));
+  const require = createRequire(import.meta.url);
+  const api: typeof import('../../src/student/api/educationClient') = require('../../src/student/api/educationClient.ts');
+  const catalog: typeof import('../../src/student/catalog/CatalogExplorer') = require('../../src/student/catalog/CatalogExplorer.tsx');
+  const reader = api.createEducationClient('synthetic', new AbortController().signal);
+  const effects: React.EffectCallback[] = [];
+  t.mock.method(React, 'useEffect', (effect: React.EffectCallback) => { effects.push(effect); });
+  renderToStaticMarkup(React.createElement(catalog.CatalogExplorer, {
+    page: { level: 'catalog' }, navigate() {}, home() {}, connection: 'connected', client: reader,
+    onAccessLost: guard.onAccessLost,
+  }));
+  const read = t.mock.method(reader, 'catalog');
+  for (const code of [status, 200]) {
+    calls.catalogStatus = code;
+    const cleanup = effects.map(effect => effect());
+    await tick();
+    for (const dispose of cleanup) dispose?.();
+  }
+  assert.equal(read.mock.callCount(), 2);
+  assert.ok((await read.mock.calls[1].result)?.subjects.length);
+  assert.equal(teaching.snapshot(), original);
+  playback.setVisible(true);
+  assert.equal(playback.snapshot().disabled, true);
+  await playback.listen(turnId);
+  calls.turn = 'turn:00000000-0000-4000-8000-000000000005';
+  await teaching.start(conceptId);
+  await playback.listen(calls.turn);
+  detach();
+  playback.dispose();
+  const same = createPlayback(client, sessions, teaching, audio, true);
+  guard.attach(same);
+  same.setVisible(true);
+  await same.listen(calls.turn);
+  assert.ok(!events.includes('fetch:speech'));
+  guard.dispose();
+  same.dispose();
+  const next = await setup(t);
+  const fresh = createCatalogPlaybackGuard();
+  fresh.attach(next.playback);
+  guard.onAccessLost();
+  await next.playback.listen(turnId);
+  assert.equal(next.playback.snapshot().phase, 'playing');
+  fresh.dispose();
+});
+
+for (const stage of ['speech', 'decode', 'playing']) test('catalog guard releases ' + stage, async t => {
+  const { playback, calls, events, audio } = await setup(t);
+  const guard = createCatalogPlaybackGuard();
+  guard.attach(playback);
+  const gate = deferred<void>();
+  const decode = calls.decode;
+  if (stage === 'speech') calls.speech = async () => { await gate.promise; return wav(); };
+  if (stage === 'decode') calls.decode = async () => { await gate.promise; return decode(); };
+  const pending = playback.listen(turnId);
+  await tick();
+  guard.onAccessLost();
+  if (stage === 'speech') assert.ok(events.includes('abort:delivered'));
+  if (stage === 'decode') assert.ok(!audio.available());
+  if (stage === 'playing') assert.ok(events.includes('disconnect'));
+  gate.resolve();
+  await pending;
+  await tick();
+  assert.equal(playback.snapshot().disabled, true);
+  assert.equal(events.includes('play'), stage === 'playing');
+  assert.ok(audio.available());
+});
+
+test('repeated synchronous creation failures admit no queued Listen and preserve Stop on fresh work', async t => {
+  const { playback, audio, calls, events } = await setup(t);
+  let attempts = 0;
+  calls.create = () => { if (++attempts <= 3) throw new Error('creation'); };
+  const active: string[] = [];
+  let reentries = 0;
+  playback.subscribe(() => {
+    const state = playback.snapshot();
+    if (state.phase === 'failed') {
+      reentries++;
+      void playback.listen(turnId);
+      playback.stop();
+    } else if (['requesting', 'decoding', 'playing'].includes(state.phase)) {
+      active.push(state.turn === turnId && !state.disabled ? state.phase : 'Stop unavailable');
+    }
+  });
+  for (let count = 1; count <= 3; count++) {
+    await playback.listen(turnId);
+    await tick();
+    assert.equal(attempts, count);
+    assert.equal(reentries, count);
+    assert.equal(playback.snapshot().phase, 'failed');
+    assert.ok(audio.available());
+  }
+  await playback.listen(turnId);
+  assert.deepEqual(active.slice(-3), ['requesting', 'decoding', 'playing']);
+  playback.stop();
+  await tick();
+  for (const name of ['activate', 'decode', 'play', 'disconnect', 'close']) {
+    assert.equal(events.filter(event => event === name).length, 1);
+  }
+  assert.ok(audio.available());
 });

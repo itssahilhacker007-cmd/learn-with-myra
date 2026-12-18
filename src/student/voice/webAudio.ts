@@ -15,10 +15,14 @@ function safely(clean: () => void) {
 
 // Both activation and decoding get their own absolute budget. The underlying native
 // promise can outlive this wait, so resource admission is tracked separately.
-function bounded<T>(signal: AbortSignal, work: (check: () => void) => Promise<T>): Promise<T> {
+export function audioBudget() {
   const start = performance.now();
   const wall = Date.now();
-  const remaining = () => 5000 - Math.max(performance.now() - start, Date.now() - wall);
+  return () => 5000 - Math.max(performance.now() - start, Date.now() - wall);
+}
+
+function bounded<T>(signal: AbortSignal, remaining: () => number,
+  work: (check: () => void, budget: () => number) => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let finished = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -38,7 +42,7 @@ function bounded<T>(signal: AbortSignal, work: (check: () => void) => Promise<T>
     timer = setTimeout(fail, Math.max(0, remaining()));
     try {
       check();
-      work(check).then(value => {
+      work(check, remaining).then(value => {
         check();
         finish();
         resolve(value);
@@ -57,13 +61,15 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    open(signal: AbortSignal, current: () => boolean, interrupted: () => void) {
+    open(signal: AbortSignal, current: () => boolean, interrupted: () => void, activation?: () => number) {
       if (occupied || signal.aborted || !current()) throw new Error('Audio unavailable');
       occupied = true;
       let context: AudioContext | undefined;
       let source: AudioBufferSourceNode | undefined;
       let released = false;
       let decoding = false;
+      let activationRemaining = () => 0;
+      let decodeRemaining = () => 0;
       let closed = false;
       let freed = false;
       function free() {
@@ -100,8 +106,13 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
       }
       return {
         release,
-        activate: () => bounded(signal, async check => {
+        authorizeSpeech() {
+          running();
+          if (activationRemaining() <= 0) throw new Error('Activation expired');
+        },
+        activate: () => bounded(signal, activation ?? audioBudget(), async (check, budget) => {
           if (released || context || !current()) throw new Error('Audio unavailable');
+          activationRemaining = budget;
           const ctx = context = make({ sampleRate: rate });
           check();
           if (ctx.sampleRate !== rate) throw new Error('Unsupported sample rate');
@@ -112,7 +123,7 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
             if (!released && ctx.state !== 'running') interrupted();
           };
         }),
-        decode: (bytes: Uint8Array) => bounded(signal, async check => {
+        decode: (bytes: Uint8Array) => bounded(signal, audioBudget(), async (check, budget) => {
           const ctx = running();
           if (decoding || !bytes.length || bytes.length > MAX_SPEECH_BYTES) throw new Error('Invalid audio');
           const copy = new Uint8Array(bytes).buffer;
@@ -123,6 +134,7 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
             check();
             running();
             validate(buffer);
+            decodeRemaining = budget;
             return buffer;
           } finally {
             decoding = false;
@@ -133,6 +145,7 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
           validate(buffer);
           const ctx = running();
           if (source || decoding) throw new Error('Audio busy');
+          if (decodeRemaining() <= 0) throw new Error('Decode expired');
           const node = source = ctx.createBufferSource();
           node.buffer = buffer;
           node.onended = () => {
@@ -140,6 +153,10 @@ export function createWebAudio(make = (options: AudioContextOptions) => new Audi
           };
           node.connect(ctx.destination);
           running();
+          if (decodeRemaining() <= 0) {
+            release();
+            throw new Error('Decode expired');
+          }
           node.start();
         },
       };

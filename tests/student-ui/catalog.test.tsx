@@ -1,4 +1,5 @@
 import React from 'react';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -96,4 +97,28 @@ test('duplicate topic concepts cannot reach classroom entry or teaching', async 
   body.concepts = [];
   assert.deepEqual((await read()).concepts, []);
   assert.deepEqual(calls, Array(4).fill('GET /api/education/v1/topics/' + topic.topicId));
+});
+
+for (const status of [401, 403, 500, 504, 0]) test('PB-F03 catalog access callback ' + status, async t => {
+  const require = createRequire(import.meta.url);
+  const api: typeof import('../../src/student/api/educationClient') = require('../../src/student/api/educationClient.ts');
+  const client = api.createEducationClient('synthetic', new AbortController().signal);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    if (!status) throw new TypeError('network');
+    return new Response(null, { status });
+  });
+  let denied = 0;
+  const props = { page, navigate: noop, home: noop, connection: 'connected' as const, client,
+    onAccessLost: () => { denied++; } };
+  const effects: React.EffectCallback[] = [];
+  t.mock.method(React, 'useEffect', (effect: React.EffectCallback) => { effects.push(effect); });
+  // Load through tsx's CommonJS hook so the effect spy is visible to the named import.
+  const { CatalogExplorer: Explorer } = require('../../src/student/catalog/CatalogExplorer.tsx') as
+    typeof import('../../src/student/catalog/CatalogExplorer');
+  renderToStaticMarkup(<Explorer {...props}/>);
+  const cleanup = effects.map(effect => effect());
+  await new Promise<void>(resolve => setImmediate(resolve));
+  for (const dispose of cleanup) dispose?.();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(denied, status === 401 || status === 403 ? 1 : 0);
 });

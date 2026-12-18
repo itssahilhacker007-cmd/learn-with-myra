@@ -1,7 +1,7 @@
 import { SpeechError, type EducationClient } from '../api/educationClient';
 import type { createSessionOwner } from '../classroom/sessionState';
 import type { createTeachingOwner, Established } from '../classroom/teachingState';
-import type { AudioAdapter } from './webAudio';
+import { audioBudget, type AudioAdapter } from './webAudio';
 
 type Teaching = Pick<ReturnType<typeof createTeachingOwner>, 'classroom' | 'snapshot' | 'subscribe'>;
 type Sessions = Pick<ReturnType<typeof createSessionOwner>, 'snapshot' | 'subscribe'>;
@@ -68,14 +68,21 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     publish({ phase: reason ? 'failed' : 'ready', turn, message: reason,
       disabled: !!denied || blockedTurn === turn || !audio.available() });
   }
+  let resetting = false;
   function reset(message?: string) {
-    const operation = active;
-    const resources = handle;
-    active = undefined;
-    handle = undefined;
-    safely(() => operation?.abort());
-    safely(() => resources?.release());
-    idle(message);
+    if (resetting) return;
+    resetting = true;
+    try {
+      const operation = active;
+      const resources = handle;
+      active = undefined;
+      handle = undefined;
+      safely(() => operation?.abort());
+      safely(() => resources?.release());
+      idle(message);
+    } finally {
+      resetting = false;
+    }
   }
   const detachTeaching = teaching.subscribe(() => safely(() => {
     const snapshot = teaching.snapshot();
@@ -94,7 +101,7 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     if (sessions.snapshot() !== room) dispose();
   });
   const detachAudio = audio.subscribe(() => {
-    if (!active && !disposed) idle(state.message);
+    if (!resetting && !active && !disposed) idle(state.message);
   });
   function dispose() {
     if (disposed) return;
@@ -107,6 +114,8 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
     listeners.clear();
   }
   async function listen(turn: string) {
+    if (resetting) return;
+    const activationBudget = audioBudget();
     const response = candidate();
     if (!response || turn !== response.turnId || denied || blockedTurn === turn || active || !audio.available()) return;
     const operation = active = new AbortController();
@@ -120,11 +129,12 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
       reset(messages[kind]);
     }
     try {
-      const output = handle = audio.open(operation.signal, current, () => fail());
+      const output = handle = audio.open(operation.signal, current, () => fail(), activationBudget);
       const activation = output.activate();
       publish({ phase: 'requesting', turn });
       await activation;
       if (!current()) return;
+      output.authorizeSpeech();
       const bytes = await client.speech(room.session.sessionId, { turnId: response.turnId }, operation.signal, current);
       if (!current()) return;
       const decoding = output.decode(bytes);

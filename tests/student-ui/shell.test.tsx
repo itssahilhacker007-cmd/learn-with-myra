@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { observeStudentConnection } from '../../src/student/api/studentConnection';
-import { navigateStudent, RetainedScreen, StudentApp } from '../../src/student/StudentApp';
+import { createCatalogPlaybackGuard, navigateStudent, RetainedScreen, StudentApp } from '../../src/student/StudentApp';
 
 const html = renderToStaticMarkup(<StudentApp />);
 test('the shell uses the student document main and names its navigation', () => {
@@ -151,4 +151,25 @@ test('Back to topic preserves the selected catalog page through guarded navigati
   assert.ok(source.includes("back={() => go('Subjects', session.context.page)}"));
   assert.ok(source.includes("if (!navigateStudent(target, established, activities, progress, playback.current)) return;"));
   assert.ok(!source.includes("setPage('Subjects')"));
+});
+
+test('catalog guard belongs to one connection and ignores disposed callbacks', () => {
+  const app = readFileSync(new URL('../../src/student/StudentApp.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('onAccessLost={connection.catalogGuard?.onAccessLost}'));
+  assert.ok(app.includes('connection.catalogGuard?.attach(speech)'));
+  const old = createCatalogPlaybackGuard();
+  let losses = 0;
+  const speech = { accessLost() { losses++; } };
+  old.attach(speech);
+  old.dispose();
+  const current = createCatalogPlaybackGuard();
+  old.onAccessLost();
+  assert.equal(losses, 0);
+  current.onAccessLost();
+  const detach = current.attach(speech);
+  assert.equal(losses, 1);
+  detach();
+  current.attach(speech);
+  assert.equal(losses, 2);
+  current.dispose();
 });

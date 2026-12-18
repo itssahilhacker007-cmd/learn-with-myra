@@ -141,12 +141,48 @@ for (const failure of ['create','resume','decode','source','connect','start','st
     else {
       await output.activate();
       if (failure === 'decode') await assert.rejects(output.decode(new Uint8Array(4)));
-      else if (['source','connect','start'].includes(failure)) assert.throws(() => output.play(pcm(), () => {}));
-      else output.play(pcm(), () => {});
+      else {
+        const buffer = await output.decode(new Uint8Array(4));
+        if (['source','connect','start'].includes(failure)) assert.throws(() => output.play(buffer, () => {}));
+        else output.play(buffer, () => {});
+      }
     }
     output.release();
     await Promise.resolve();
     assert.equal(audio.available(), failure !== 'close');
     if (failure === 'stop') assert.ok(calls.includes('disconnect'));
+  });
+}
+
+for (const elapsed of [4999, 5000, 5001, 'source', 'buffer', 'connect', 'stop'] as const) {
+  test('PB-F02 source start handoff ' + elapsed, async t => {
+    const { output, calls, ctx, node } = fixture();
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.method(Date, 'now', () => 0);
+    await output.activate();
+    const buffer = await output.decode(new Uint8Array(4));
+    if (typeof elapsed === 'number') now = elapsed;
+    if (elapsed === 'stop') output.release();
+    if (elapsed === 'source') ctx.createBufferSource = () => { now = 5000; return node; };
+    if (elapsed === 'buffer') {
+      let stored: AudioBuffer | null = null;
+      Object.defineProperty(node, 'buffer', {
+        get: () => stored, set(value) { stored = value; now = 5000; },
+      });
+    }
+    if (elapsed === 'connect') node.connect = () => { now = 5000; };
+    try { output.play(buffer, () => {}); } catch { /* check actual source calls below */ }
+    const cleanedBeforeRelease = calls.includes('disconnect') && node.onended === null && node.buffer === null;
+    output.release();
+    assert.equal(calls.filter(action => action === 'start').length, elapsed === 4999 ? 1 : 0);
+    if (elapsed === 5000 || elapsed === 5001 || elapsed === 'stop') assert.ok(!calls.includes('source'));
+    if (elapsed === 'source' || elapsed === 'buffer' || elapsed === 'connect') {
+      assert.ok(cleanedBeforeRelease);
+      assert.equal(node.onended, null);
+      assert.equal(node.buffer, null);
+      assert.ok(calls.includes('disconnect'));
+      assert.ok(calls.includes('stop'));
+    }
   });
 }

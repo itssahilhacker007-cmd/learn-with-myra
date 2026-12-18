@@ -72,28 +72,53 @@ export function navigateStudent(target: Destination, established: boolean, activ
   return true;
 }
 
+// One latch per authenticated connection, including time between classroom owners.
+export function createCatalogPlaybackGuard() {
+  let disposed = false;
+  let denied = false;
+  let attached: Pick<Playback, 'accessLost'> | undefined;
+  return {
+    onAccessLost() {
+      if (disposed || denied) return;
+      denied = true;
+      attached?.accessLost();
+    },
+    attach(speech: Pick<Playback, 'accessLost'>) {
+      if (disposed) return () => {};
+      attached = speech;
+      if (denied) speech.accessLost();
+      return () => { if (attached === speech) attached = undefined; };
+    },
+    dispose() { disposed = true; attached = undefined; },
+  };
+}
+
 export function StudentApp() {
   const [audio] = useState(() => createWebAudio());
   const playback = useRef<Playback | undefined>(undefined);
   const [page, setPage] = useState<AvailableDestination>(initialDestination);
-  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressConnection }>({ state: 'connecting' });
+  const [connection, setConnection] = useState<{ state: ConnectionState; client?: EducationClient; progress?: ProgressConnection;
+    catalogGuard?: ReturnType<typeof createCatalogPlaybackGuard> }>({ state: 'connecting' });
   const [owner, setOwner] = useState(() => createSessionOwner());
   const session = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
   useEffect(() => {
     let activeOwner: ReturnType<typeof createSessionOwner> | undefined;
     let progress: ProgressConnection | undefined;
+    let catalogGuard: ReturnType<typeof createCatalogPlaybackGuard> | undefined;
     const disconnect = observeStudentConnection((state, client) => {
+      catalogGuard?.dispose();
       playback.current?.dispose();
       progress?.dispose();
       activeOwner?.dispose();
       progress = client ? createProgressOwner(client) : undefined;
-      setConnection({ state, client, progress });
+      catalogGuard = client ? createCatalogPlaybackGuard() : undefined;
+      setConnection({ state, client, progress, catalogGuard });
       if (client) {
         activeOwner = createSessionOwner(client);
         setOwner(activeOwner);
       }
     });
-    return () => { playback.current?.dispose(); progress?.dispose(); disconnect(); activeOwner?.dispose(); };
+    return () => { catalogGuard?.dispose(); playback.current?.dispose(); progress?.dispose(); disconnect(); activeOwner?.dispose(); };
   }, []);
   const established = connection.state === 'connected' && session.status === 'established';
   const [teaching, setTeaching] = useState<ReturnType<typeof createTeachingOwner>>();
@@ -103,6 +128,7 @@ export function StudentApp() {
     // Subscribe before exposing the owner to any reentrant UI listeners.
     // observeStudentConnection only accepts a successful synthetic fixture handshake.
     const speech = createPlayback(connection.client, owner, active, audio, true);
+    const detachCatalog = connection.catalogGuard?.attach(speech);
     playback.current = speech;
     const progress = connection.progress;
     const detach = progress.observeProgress(active);
@@ -114,13 +140,14 @@ export function StudentApp() {
     });
     setTeaching(active);
     return () => {
+      detachCatalog?.();
       playback.current = undefined;
       speech.dispose();
       unwatch();
       detach();
       active.dispose();
     };
-  }, [session, owner, connection.client, connection.progress, audio]);
+  }, [session, owner, connection.client, connection.progress, connection.catalogGuard, audio]);
   React.useLayoutEffect(() => {
     const speech = playback.current;
     if (!speech || teaching?.classroom !== session) return;
@@ -186,7 +213,7 @@ export function StudentApp() {
           progress ? <Progress owner={progress} home={() => go('Home')} heading={heading}/> :
             <p role="status">Student access is unavailable.</p>
         ) : page === 'Activities' || page === 'Practice' || page === 'Classroom' ? null : <CatalogExplorer actions={{ state: session, start: owner.start, open: () => go('Classroom') }} page={catalogPage} navigate={setCatalogPage} home={() => go('Home')}
-          connection={connection.state} client={connection.client}/>}
+          connection={connection.state} client={connection.client} onAccessLost={connection.catalogGuard?.onAccessLost}/>}
         {established && activities && <RetainedScreen screen="Activities" sessionId={session.session.sessionId} visited={visited} page={page}>
           <Activity owner={teaching} back={() => go('Classroom')}/>
         </RetainedScreen>}
