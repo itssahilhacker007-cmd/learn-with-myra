@@ -1,3 +1,6 @@
+import { CURRICULUM_LIMITS } from '../curriculum/types';
+import { lexicalTokens } from '../curriculum/retrieve';
+import { obviousPromptInjection, obviousUnsafeOrOverride } from '../teaching/policy';
 import type { ObjectiveId, QuestionId } from '../../shared/education/contracts.v1';
 import type { Environment, InstructionRequest, NextStep } from './commandRepo';
 import type { ObjectiveEvidence } from './evidence';
@@ -107,4 +110,48 @@ export function practiceQuestion(e: Environment, objective: ObjectiveId, aligned
   const families = new Set(exposures.filter(r => r.objective_key === objective).map(r => String(r.family_key)));
   return rankPractice(aligned.filter(a => a.ruleVersion === evidence.ruleVersion), evidence, uses, families,
     exposures.some(r => r.objective_key === '*' && r.family_key === 'unknown'))[0]?.id;
+}
+
+// Only complete, short requests can inherit the current lesson without a subject word.
+// These are conversation forms, never evidence of understanding or a topic classifier.
+const followUp = /^(?:(?:please )?(?:why|how|again|what changes|what moves|how does (?:it|that|this) (?:happen|work)|why is that|another example|(?:can you |could you )?(?:explain|clarify|show me)(?: this| that| it)?(?: again| more simply)?)(?: please)?|का|कसे|कसं|हे कसे होते|हे कसं होतं|काय हलते|काय हलतं|पुन्हा समजावून सांग|पुन्हा सांगा|पुन्हा explain करा)$/u;
+const framing = new Set((
+  'a an the and or if in on of for about from to when where what why how which does do did can could would ' +
+  'is are was were be it that this they i we you my our please explain tell me show again happens happen ' +
+  'changes change stays stay still ' +
+  'हे हा ही ह्या या ते तो ती का काय कसे कशी कसा कसं कधी कुठे आहे आहेत होते होतं होतो तर जर ' +
+  'मला सांगा सांग पुन्हा समजावून करा आणि'
+).split(' '));
+
+// Small vocabulary bridges for ordinary learner wording. A bridge only counts when
+// the same idea occurs in the admitted objective, never as a new curriculum link.
+const wordGroups = [
+  'lamp lamps दिवा दिव्याचा दिव्याची दिव्याकडे दिव्याला दिव्याच्या',
+  'mark marks marked spot dot खूण खुणेवर खुण',
+  'light lights lit bright shines shine उजळते उजळलेली प्रकाश',
+  'turn turns turning spin spins spinning rotate rotates rotation फिरते फिरतो फिरवले फिरवलं',
+  'ball globe चेंडू गोल', 'fixed stationary स्थिर', 'side बाजू', 'moon चंद्र',
+].map(group => group.split(' '));
+const terms = new Map(wordGroups.flatMap(group => group.map(word => [word, group[0]] as const)));
+const term = (word: string) => terms.get(word) ?? word;
+
+export function doubtScope(text: string, evidence: readonly string[]) {
+  const normalized = text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+  if (obviousUnsafeOrOverride(normalized) || obviousPromptInjection(normalized)) return 'unsafe';
+  const words = normalized.match(/[a-z0-9]+|[\u0900-\u0963\u0966-\u097f]+/gu) ?? [];
+  // Never authorize a truncated prefix or silently discard a second request.
+  if (!words.length || words.length > CURRICULUM_LIMITS.lexicalTokens
+    || /[^a-z0-9\u0900-\u097f\s,?!.]/u.test(normalized)
+    || /[?!.।]\s*[a-z0-9\u0900-\u0963]/u.test(normalized)) return 'ambiguous';
+  const anchors = new Set(evidence.flatMap(record => lexicalTokens(record))
+    .filter(word => !framing.has(word)).map(term));
+  const subjects = words.filter(word => !framing.has(word));
+  if (anchors.size && (followUp.test(words.join(' ')) ||
+    (subjects.length && subjects.every(word => anchors.has(term(word)))))) return 'in_scope';
+
+  // These cues choose a redirect instead of clarification. Neither path can generate.
+  if (/\b(?:won|winner|match|score|cricket|football|movie|film|celebrity|song|actor|actress|weather|news)\b|सामना|क्रिकेट|चित्रपट|जिंकले|जिंकला/u.test(normalized)) {
+    return 'off_topic';
+  }
+  return 'ambiguous';
 }

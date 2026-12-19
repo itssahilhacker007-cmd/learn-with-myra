@@ -1,5 +1,7 @@
 import type { ObjectiveId } from '../../shared/education/contracts.v1';
 import type { InstructionControl, InstructionView, PostInstructionRequest } from '../../shared/education/instruction.v1';
+import { fail } from '../api/errors';
+import { safeFallback } from '../teaching/policy';
 import type { EducationApiServices } from '../api/types';
 import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
 import { requireActiveCurriculumSession } from '../storage/questionRepo';
@@ -7,7 +9,7 @@ import { writeTransaction } from '../storage/transaction';
 import { applyInTransaction, type Action } from './checkRepo';
 import { lookupCommand, type Environment, type InstructionRequest, type NextStep } from './commandRepo';
 import { readObjectiveEvidence, type PlanningSignal } from './evidence';
-import { canExplain, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
+import { canExplain, doubtScope, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
 import { resolveMaterial, resolveRelations } from './relationships';
 import { currentInstruction } from './stateRepo';
 import { bounded, initialView, project, progressRevision } from './projection';
@@ -229,8 +231,31 @@ export async function postInstruction(services: EducationApiServices, owner: Env
       if (command.kind === 'start') throw Error('CONTENT_UNAVAILABLE');
       throw Error('Stale instructional step');
     }
+    // A redirect is a non-scoring refusal, never a completed participation event.
+    // Check the active support scope as well as the normal generation path.
+    let scope: ReturnType<typeof doubtScope> = 'in_scope';
+    if (command.kind === 'doubt') {
+      const active = state?.support_objective ?? objective;
+      const concept = state?.support_concept;
+      const explanations = new Set(index.instruction()?.materials.filter(m => !m.misconception
+        && m.scope.objectiveId === active && m.scope.topicId === session.topicId
+        && (!concept || m.scope.conceptId === concept)).map(m => m.record));
+      const evidence = index.recordsFor('objective', active)
+        .filter(record => record.topicId === session.topicId && (!concept || record.conceptIds.some(id => id === concept))
+          && (record.kind === 'evidence' || record.kind === 'fact'
+            || (record.kind === 'explanation' && explanations.has(record.recordKey))))
+        .map(record => record.text);
+      scope = doubtScope(command.text, evidence);
+      if (scope !== 'in_scope') {
+        const language = session.requestedLanguage;
+        const message = scope === 'ambiguous'
+          ? (language === 'mr' ? 'या धड्यातील कोणत्या भागाबद्दल तू विचारत आहेस?' : 'Which part of this lesson do you mean?')
+          : safeFallback(language, scope).text;
+        fail(422, 'CONTENT_UNAVAILABLE', message);
+      }
+    }
     const action = current.selectAction(request);
-    if (action === 'generate') return { request, session, publicCommand: e.publicCommand };
+    if (action === 'generate') return { request, session, scope, publicCommand: e.publicCommand } as const;
     applyInTransaction(e, ledger, request, action);
     return { view: committed(e, requestId) };
   }
@@ -243,7 +268,7 @@ export async function postInstruction(services: EducationApiServices, owner: Env
   if (!chapter) throw Error('CONTENT_UNAVAILABLE');
   let delivered: InstructionView | undefined;
   await services.learning.handleInstructionTeaching(owner, index, services.teacher, sessionId, request,
-    { purpose: 'explain', objectiveId: request.objective, scope: 'in_scope',
+    { purpose: 'explain', objectiveId: request.objective, scope: result.scope,
       studentMessage: command.kind === 'doubt' ? command.text : 'Please explain this objective.' },
     { subjectId: chapter.subjectId, learning: { lastAnswer: 'unknown', hintsUsed: 0, difficulty: 1 },
       assessment: { protected: false }, assetCandidates: [], activityCandidates: [] }, signal, {

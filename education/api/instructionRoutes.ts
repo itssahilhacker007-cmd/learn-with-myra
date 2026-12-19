@@ -6,6 +6,8 @@ import { ApiFailure } from './errors';
 import { instructionRequest, RequestValidationError, sessionId } from './validation';
 
 function publicError(error: unknown) {
+  // Preserve the controller's bounded clarification instead of treating it as a service outage.
+  if (error instanceof ApiFailure && error.status === 422 && error.code === 'CONTENT_UNAVAILABLE') return error;
   if (!(error instanceof Error)) return error;
   switch (error.message) {
     case 'IDEMPOTENCY_CONFLICT': case 'Instruction request conflict': case 'Stale instructional step': case 'Instruction dependencies changed':
