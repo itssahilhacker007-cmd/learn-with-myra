@@ -3,6 +3,7 @@ import type { EducationApiServices } from './types';
 import { resolveLearner } from './context';
 import { catalogRoutes } from './catalogRoutes';
 import { sessionRoutes } from './sessionRoutes';
+import { instructionRoutes } from './instructionRoutes';
 import { teachingRoutes } from './teachingRoutes';
 import { assessmentRoutes } from './assessmentRoutes';
 import { assetRoutes } from './assetRoutes';
@@ -27,6 +28,7 @@ export function educationRouter(services: EducationApiServices,
   router.use(catalogRoutes(services));
   router.use(sessionRoutes(services));
   router.use(teachingRoutes(services, track, release));
+  router.use(instructionRoutes(services, track, release));
   router.use(assessmentRoutes(services));
   router.use(assetRoutes(services));
   router.use(activityRoutes(services));

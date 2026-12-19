@@ -53,13 +53,14 @@ export function recoverResult(db:StudentDatabase, owner:AuthorizedLearnerContext
       WHERE c.learner_id=? AND c.session_id=? AND c.issue_id=? AND c.issued_request=?`).get(session.learnerId,sessionId,locator.issueId,requestId);
     if (!issue || issue.curriculum_digest!==index.digest) return notice('content_unavailable');
     if (protection.activeIds.some(id=>id!=='issue:'+locator.issueId)) return notice('protected_hold');
-    if (issue.state==='answered') return notice('assessment_recorded');
-    if (issue.state!=='issued' || Number(issue.expires_at_ms)<=now) return notice('issue_expired');
-    if (row.delivery_epoch!==protection.epoch) return notice('protected_hold');
     let q;
     try { q=pinnedQuestion(index,issue.question_id as QuestionId); }
     catch { return notice('content_unavailable'); }
-    if (issue.definition_digest!==contentSeal('question',q)) return notice('content_unavailable');
+    if (issue.definition_digest!==contentSeal('question',q) || issue.objective_id!==q.objectiveId
+      || issue.assessment_rule_version!==q.ruleVersion) return notice('content_unavailable');
+    if (issue.state==='answered') return notice('assessment_recorded');
+    if (issue.state!=='issued' || Number(issue.expires_at_ms)<=now) return notice('issue_expired');
+    if (row.delivery_epoch!==protection.epoch) return notice('protected_hold');
     const preferred=session.requestedLanguage==='mr'?'mr':'en';
     const delivery=q.publicByLanguage[preferred]??q.publicByLanguage[preferred==='mr'?'en':'mr'];
     if (!delivery) return notice('content_unavailable');

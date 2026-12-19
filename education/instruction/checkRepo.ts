@@ -20,18 +20,22 @@ export function verifyCheckDefinition(db:StudentDatabase,learner:string,session:
     || check.definition_digest!==contentSeal('question',pinnedQuestion(index,definition.questionId)))) throw Error('Instruction assessment definition changed');
 }
 
-type Action =
+export type Action =
   | {type:'material';material:Material['id'];alternate:boolean;relation?:Relation['id']}
   | {type:'issue';question:QuestionId}
-  | {type:'consume'} | {type:'finish'};
+  | {type:'consume'; material?:Material['id']} | {type:'finish'};
 
 /** Synchronous closed backend operations. P3 selects a reviewed action; no caller supplies a seal, result or grade. */
 export function applyInstruction(e:Environment,config:LedgerConfig,r:InstructionRequest,action:Action) {
+  return writeTransaction(e.db, () => applyInTransaction(e,config,r,action));
+}
+
+export function applyInTransaction(e:Environment,config:LedgerConfig,r:InstructionRequest,action:Action) {
   const {db,owner,index,sessionId,now}=e;
+  if (!db.isTransaction) throw Error('Instruction transaction required');
   if ((action.type==='issue' && r.kind!=='check') || (action.type==='consume' && r.kind!=='continue')
     || (action.type==='finish' && r.kind!=='finish')
-    || (action.type==='material' && !['start','continue','help','return','explain'].includes(r.kind))) throw Error('Invalid instruction action');
-  return writeTransaction(db,()=>{
+    || (action.type==='material' && !['start','continue','help','return','explain','reply','doubt'].includes(r.kind))) throw Error('Invalid instruction action');
     const cmd=reserveCommand(e,config,r,action,false);
     if (cmd.kind==='replay') return cmd.display;
     const l=cmd.lease;
@@ -58,8 +62,10 @@ export function applyInstruction(e:Environment,config:LedgerConfig,r:Instruction
       if ((r.kind==='return' && state?.stage!=='detour') || m.scope.objectiveId!==(support?.objective??r.objective)
         || (support?.concept && m.scope.conceptId!==support.concept)
         || !resolveMaterial(db,owner,index,sessionId,m.scope.objectiveId,m.id,now,action.alternate)) throw Error('Material out of scope');
-      advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,
-        depth:r.kind==='help'?Math.min(3,(state?.assistance_depth??0)+1):0,
+      let depth = state?.assistance_depth ?? 0;
+      if (action.relation || r.kind === 'return') depth = 0;
+      else if (r.kind === 'help') depth = Math.min(3, depth + 1);
+      advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,depth,
         locator:{kind:'material',id:m.id,seal:materialSeal(index,m)}});
       recordExposure(db,l.learner,m.scope.objectiveId,index.digest,m.exposure,now);
     } else if (action.type==='issue') {
@@ -90,8 +96,15 @@ export function applyInstruction(e:Environment,config:LedgerConfig,r:Instruction
         WHERE learner_id=? AND session_id=? AND issue_id=? AND consumed_request IS NULL`)
         .run(l.request.requestId,row.attempt_id,row.sequence,l.learner,sessionId,state!.outstanding_issue);
       if(change.changes!==1) throw Error('Assessment already consumed');
-      advance(e,l,{stage:r.revision===127?'complete':'reinforce',sequence:Number(row.sequence),locator:{kind:'neutral'}});
+      if (action.material && r.revision < 127) {
+        const material = index.instruction()?.materials.find(m => m.id === action.material && m.scope.objectiveId === r.objective);
+        if (!material || !resolveMaterial(db, owner, index, sessionId, r.objective, material.id, now, true)) {
+          throw Error('Material unavailable');
+        }
+        advance(e,l,{stage:'reinforce',sequence:Number(row.sequence),
+          locator:{kind:'material',id:material.id,seal:materialSeal(index,material)}});
+        recordExposure(db,l.learner,r.objective,index.digest,material.exposure,now);
+      } else advance(e,l,{stage:r.revision===127?'complete':'reinforce',sequence:Number(row.sequence),locator:{kind:'neutral'}});
     } else advance(e,l,{stage:'complete',locator:{kind:'neutral'}});
     return recoverResult(db,owner,index,sessionId,l.request.requestId,now);
-  });
 }

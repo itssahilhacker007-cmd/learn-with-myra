@@ -21,6 +21,7 @@ export interface EducationApiServices {
   db: StudentDatabase;
   identity: SyntheticIdentityResolver;
   learning: LearningService;
+  ledger: import('../storage/idempotencyRepo').LedgerConfig;
   teacher: CurriculumTeachingService;
   clock: () => number;
 }

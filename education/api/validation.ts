@@ -1,5 +1,6 @@
+import type { PostInstructionRequest, InstructionCommand } from '../../shared/education/instruction.v1';
 import type { Request } from 'express';
-import type { StudentAnswer, SubmitAnswerRequest, StartSessionRequest, StartActivityRequest,
+import type { ObjectiveId, StudentAnswer, SubmitAnswerRequest, StartSessionRequest, StartActivityRequest,
   CompleteActivityRequest, SelectAssetRequest, PostMessageRequest, RequestTeachingRequest, Language } from '../../shared/education/contracts.v1';
 
 export class RequestValidationError extends Error {}
@@ -37,6 +38,37 @@ function object(value: unknown, required: string[], optional: string[] = []): Re
     || Object.keys(row).some((key) => !required.includes(key) && !optional.includes(key))) throw new RequestValidationError();
   return row;
 }
+export function instructionRequest(value: unknown): PostInstructionRequest {
+  const row = object(value, ['clientRequestId', 'expectedRevision', 'expectedStepId', 'command']);
+  const { clientRequestId, expectedRevision, expectedStepId } = row;
+  if (typeof clientRequestId !== 'string' || !uuid.test(clientRequestId)
+    || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision)) throw new RequestValidationError();
+  const input = object(row.command, ['kind'], ['objectiveId', 'text']);
+  let command: InstructionCommand;
+  switch (input.kind) {
+    case 'start':
+      object(input, ['kind', 'objectiveId']);
+      if (expectedRevision !== 0 || expectedStepId !== null) throw new RequestValidationError();
+      command = { kind: 'start', objectiveId: identifier(input.objectiveId, 'objective') as ObjectiveId };
+      break;
+    case 'reply': case 'doubt':
+      object(input, ['kind', 'text']);
+      if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000) throw new RequestValidationError();
+      command = { kind: input.kind, text: input.text };
+      break;
+    case 'help': case 'explain': case 'continue': case 'check': case 'return': case 'finish':
+      object(input, ['kind']);
+      command = { kind: input.kind };
+      break;
+    default: throw new RequestValidationError();
+  }
+  if (command.kind !== 'start' && (expectedRevision < 1 || expectedRevision > 127
+    || typeof expectedStepId !== 'string' || !expectedStepId.startsWith('step:')
+    || !uuid.test(expectedStepId.slice(5)))) throw new RequestValidationError();
+  return { clientRequestId: clientRequestId.toLowerCase(), expectedRevision,
+    expectedStepId: expectedStepId as PostInstructionRequest['expectedStepId'], command };
+}
+
 export function startSession(value: unknown): StartSessionRequest {
   const row = object(value, ['topicId', 'requestedLanguage'], ['lessonId']);
   return { topicId: identifier(row.topicId, 'topic') as StartSessionRequest['topicId'],

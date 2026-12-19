@@ -72,14 +72,18 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
           createSyntheticLearner(db, 'en', binding, clock());
         }
       }
-      identity.resolve();
-      const catalog = syntheticApiCatalog();
-      const learning = new LearningService(db, { secret: config.ledgerSecret,
-        retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 }, clock,voice.turns);
+      const owner = identity.resolve();
+      // Keep pre-P3 sessions usable under their exact original digest. Never relabel evidence.
+      const previous = syntheticApiCatalog(true);
+      const legacySession = db.prepare(`SELECT 1 FROM learning_sessions WHERE learner_id=? AND state='active'
+        AND expires_at_ms>? AND curriculum_digest=? LIMIT 1`).get(owner.learnerId, clock(), previous.index.digest);
+      const catalog = legacySession ? previous : syntheticApiCatalog();
+      const ledger = { secret: config.ledgerSecret, retryWindowMs: 60_000, leaseMs: 30_000, maxResponseBytes: 32_768 };
+      const learning = new LearningService(db, ledger, clock, voice.turns);
       const assets = new AssetCatalog(catalog.index, syntheticAssetManifests());
       const activities = new EducationalActivityCatalog(catalog.index, catalog.assessment,
         syntheticActivityDefinitions(catalog.index, catalog.assessment));
-      services = { ...catalog, db, identity, learning, clock,
+      services = { ...catalog, db, identity, learning, ledger, clock,
         assessmentService: new AssessmentService(db, learning, catalog.assessment),
         assets, activityService: new EducationalActivityService(db, learning, activities),
         teacher: config.teacher ?? new CurriculumTeachingService(catalog.index) };
