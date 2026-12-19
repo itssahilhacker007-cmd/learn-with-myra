@@ -6,10 +6,56 @@ Read with the [decision specification](guided-teaching-v1.md). These are propose
 
 ## Synthetic decision traces
 
-- **Entry and support.** With no compatible results, start `demo:objective:describe-light` in the lamp-and-globe topic. Offer the admitted guide if available. Skip with offered continue without credit. In a separate topic-wide session targeting `demo:objective:describe-turning`, the fixture defines observe-before-turning but its base materials cover light only. For the positive design case assume an additional admitted turning guide for entry and return. Missing help may then select that prerequisite. Start at depth zero and return before checking. Without a usable return path suppress the offer. A session locked to turning cannot take the cross-objective edge.
+- **Base fixture.** [fictionalInstructionPackage](../../fixtures/education/instruction.synthetic.ts) includes light materials and the observe-before-turning relation. Start `demo:objective:describe-light` with unknown evidence and use offered continue to skip introductory conversation without credit. The base package alone has no turning guide.
+- **Integrated positive case.** [syntheticApiCatalog(false)](../../fixtures/education/api.synthetic.ts) expands that fixture with `demo:instruction:turn` referencing `demo:knowledge:turning-guide`. In a topic-wide session starting `demo:objective:describe-turning`, missing target help may use the admitted prerequisite with sufficient capacity. Start support at depth zero, return to the existing turning guide before any eligible check. A session locked to turning cannot take the cross-objective edge.
+- **Separate negative design case.** Assume an otherwise authorized target with no resolvable return guidance. Even with three spare transitions and identities suppress detour entry. This is not the integrated positive fixture.
 - **Repetition and exposure.** A worked lamp example discloses the facing family. The ordered lamp task uses the procedure family but shares the observe equivalent group. Prefer an eligible unrelated fresh group when available. Otherwise describe the task as practice. Even a correct arrangement leaves independence unknown under current policy.
 - **Capacity and replay.** With revision 126, two spare identities and an eligible check, issue into revision 127. A 422 leaves it live. A conclusive answer changes the assessment ledger independently. One offered continue consumes its exact sequence into revision 128 complete. Retry that same command within its lifetime and unchanged authorization without adding a transition. At revision 125 with only two identities do not offer a check.
 - **Interruption.** Reserve unrestricted explanation, then start and complete a protected activity on another connection before finalization. The active set may match but the epoch differs. Withhold the stale draft. GET current controls, never replay old audio.
+
+## R1 decision traces
+
+These proposed decisions assume eligible owned sessions, no competing protection and valid materials unless stated. Counts are measured before the requested action.
+
+### D1-F01 — Keep the way back open
+
+| Revision | Free identities | C | Request and expected choice |
+|---|---|---|---|
+| 125 | 3 | 3 | Enter support on eligible help. Success leaves revision 126 and two identities. If already in support instead, one eligible hint or explanation fits, with the same remaining capacity. |
+| 126 | 2 | 2 | Another hint or explanation inside support is withheld even at depth zero. Offer return or voluntary finish. Return leaves revision 127 and one identity. |
+| 127 | 1 | 1 | Inside support another hint and return are unavailable. Only voluntary finish remains. After the preceding return, finish is likewise the only ordinary action. Waiting never advances. |
+| 125 | 2 | 2 | A retained failed reservation reduced three identities to two without a revision change. After restart GET offers valid return and finish inside support, no extra help. A rolled-back reservation would have left three. |
+| 124 | 0 | 0 | Identity exhaustion prevents all fresh commands. GET may recover the current authorized display. |
+| 128 | 8 | 0 | No further transition despite unused identities. A completed view remains terminal. |
+
+The outstanding answered check at revision 127 in the earlier capacity trace is a separate continue-to-complete case. It cannot coexist with a detour.
+
+### D1-F02 — Count committed commands
+
+| Synthetic sequence | Expected count and decision |
+|---|---|
+| Explain from material, explain by generation, third generic explain request | 0 → 1 → 2. Withhold the third, offer participation or pause. No automatic generation. |
+| At count two ask “Which side is lit?”, “What changes when I turn it?”, “What if the lamp stays still?” | Treat each as a separate related doubt. Subject to ordinary controls each success resets to zero. Do not infer three distinct intentions from UUIDs alone. |
+| One explanation followed by identical transport retry and GET | Count stays one. Recover only authorized content. An explicit reread likewise adds no step or speech lifetime. |
+| At count one generation fails, then a fresh eligible explain succeeds | Failure leaves one. A retained identity still counts against budget. New success reaches two. A successful reply then resets to zero. |
+| Restart after material explain and generated explain with expired prose | Two committed explain rows still yield two. Withhold expired text and automatic replacement. If a necessary command row is missing, suppress generic explain until a provable reset. Eligible doubt remains available. |
+
+### D1-F03 — Practice candidate comparisons
+
+Use target difficulty 2 and fictional IDs `demo:question:a` and `demo:question:b`, abbreviated below. Each row is an independent snapshot. Lower tuple wins. Keys are family risk, group overlap, previous use, session uses, distance, difficulty and ID. A previous use necessarily overlaps the item's own known group.
+
+| Available evidence | Candidate A | Candidate B | Winner and reason |
+|---|---|---|---|
+| A family disclosed by material, B unmatched but shares a recent group | (2,0,0,0,0,2,a) | (0,1,0,0,0,2,b) | B despite group overlap |
+| Objective unknown plus known A disclosure | (2,0,0,0,0,2,a) | (1,0,0,0,1,1,b) | B despite lower difficulty |
+| Global unknown, A shares recent group only | (1,1,0,0,0,2,a) | (1,0,0,0,1,3,b) | B by group |
+| Missing family history, both share recent group, only A previously used in earlier session | (1,1,1,0,0,2,a) | (1,1,0,0,0,2,b) | B by previous use |
+| Global unknown, both families recorded and both used in session | (2,1,1,1,1,1,a) | (2,1,1,2,0,2,b) | A by fewer issues |
+| No recorded overlap, unequal distance | (0,0,0,0,1,1,a) | (0,0,0,0,0,2,b) | B by distance |
+| No recorded overlap, equal distance | (0,0,0,0,1,1,a) | (0,0,0,0,1,3,b) | A by lower difficulty |
+| Global unknown and equal difficulty | (1,0,0,0,0,2,a) | (1,0,0,0,0,2,b) | A by stable ID |
+
+All winners are practice selections. C16 remains partial. No row establishes independence, changes a grade or awards mastery.
 
 ## Proposed classroom sequences A–J
 
@@ -114,3 +160,26 @@ Each row is covered at design level. Section numbers refer to the decision speci
 | D1-23 | Scenarios | A–J specify evidence, action, dialogue, state, prohibited authority, assessment and recovery. |
 | D1-24 | Change gates | §§4,8 separate durable storage from contract decisions. |
 | D1-25 | Implementation sequence | §8 gives staged authorization and verification requirements. |
+
+## Focused correction register
+
+The 21 other design rows retain Central's accepted evidence. D1-04, D1-09, D1-14 and D1-22 are revised for independent re-review. These entries describe documentation coverage only.
+
+| ID | Specification evidence |
+|---|---|
+| D1-R1-01 | §7 separates resolvable return material and capacity. |
+| D1-R1-02 | §7 optional support leaves two transitions and identities. |
+| D1-R1-03 | F01 traces cover revisions 125, 126 and 127. |
+| D1-R1-04 | F01 distinguishes voluntary finish from return. |
+| D1-R1-05 | §7 and F01 distinguish retained and rolled-back failures. |
+| D1-R1-06 | §3 distinguishes generic explanation from a new doubt. |
+| D1-R1-07 | §3 defines count order, increments, holds and resets. |
+| D1-R1-08 | F02 traces cover retry, failure and recovery. |
+| D1-R1-09 | §3 preserves locator counts without expired prose. |
+| D1-R1-10 | §5 distinguishes unknown markers, missing history and overlap. |
+| D1-R1-11 | §5 defines a total practice order. |
+| D1-R1-12 | F03 shows eight candidate comparisons. |
+| D1-R1-13 | §5 retains C16 partial and ordinary practice only. |
+| D1-R1-14 | Entry traces separate base, expanded and negative cases. |
+| D1-R1-15 | §8 records 015D-P2 through P5 and separate 015E and 015F gates. |
+| D1-R1-16 | Original 25 rows and classroom sequences A–J retained. |

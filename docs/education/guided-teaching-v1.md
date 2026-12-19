@@ -104,9 +104,23 @@ An introductory question such as “What do you notice about the mark on the toy
 
 **Proposed bounded selection.** Filter by trusted snapshot, topic, objective, active concept if constrained, authorized purpose, protection, language permission and mapping eligibility. For each purpose in order rank exact language before permitted fallback, then stable material ID. For mixed records lacking a mixed rendition use English then Marathi when allowed. Require author-reviewed variant associations for analogy, comparison, worked example or equivalent paraphrase. A common topic or similar model text cannot establish equivalence. Without tags use existing purposes only.
 
-Read at most the last three committed instructional material locators for that target and digest in this session. Exclude the immediately preceding record and duplicate exact wording, then prefer unused records in that window. Count only disclosures, never retries. After two consecutive explanation requests without a new learner contribution, offer one guiding question or pause instead of a third automatic explanation. No automatic regeneration loop. If history is incomplete, avoid automatic repetition and invite a choice. Explicit repetition may redisplay a still-authorized current record without advancing or renewing speech. Never paraphrase a protected hint. If no alternate exists, say so and offer an eligible existing action. Generated turns use the same cap, with no transcript store.
+### Repetition and participation (D1-F02)
 
-For reproducibility, count consecutive explanation commands from committed explain or doubt steps since the last participation or reconciliation, capped at two. Never infer failure just because the learner asked twice. Apply repetition filtering only to optional choices, never to exact recovery, required return, level-specific help or assessment wording. A missing target record after a detour can block a material-based return. Before offering a future detour verify a usable return path, otherwise stay on target. If multiple paths qualify, choose ascending admitted relation ID. Never silently convert finish into a return.
+Use [command records](../../education/instruction/commandRepo.ts) for the owned session and unchanged target and digest. Derive a counter from completed rows in result revision order, starting at zero on start. Count committed selections, since v1 cannot prove whether a learner read a delivered response. Never derive intent by comparing UUIDs, payload MACs or learner text.
+
+| Observable event | Counter and action |
+|---|---|
+| Successful `explain` selecting a material or generated teaching locator | Add one, capped at two. With count two, withhold another generic explain before reservation. Offer reply to a guiding prompt, an available alternative control or pause. No substitute command or automatic step. |
+| Committed `doubt` with text | Always consider as a potential new question, including at count two. Apply scope, protection, detour and budget rules. Reset to zero on success even when the result is explanatory. If context is insufficient ask for clarification or offer an admitted guide. |
+| Committed `reply`, `return` or exact assessment consumption | Reset to zero for new participation, return or reconciliation. A reply carries no grade. Identify a consuming continue by the matching owned `instruction_checks.consumed_request` in [checkRepo](../../education/instruction/checkRepo.ts), never by guessing from a neutral locator. |
+| Other successful commands | Preserve the count across ordinary continue, help including detour entry, issue and expiry. Detour assistance depth resets independently. Finish ends the sequence. |
+| Transport retry, replay, GET, pause, failed or rolled-back command | Neither increment nor reset. A reclaimed reservation counts only on its first successful commit. Retained failures still cost identities under §7. |
+
+The [v1 commands](../../shared/education/instruction.v1.ts) cannot distinguish “say that again” from “explain differently” in a textless explain, or establish whether two doubts are semantically distinct. Do not refuse a doubt solely on the counter, even if similar. Never store raw conversations for comparison. An explicit request to reread the current display uses authorized recovery only. Do not invent a repeat command, regenerate automatically, renew speech or replay expired content.
+
+For optional explanation selection inspect the last three committed material locators in this session and target context, after verifying scope and seals. Exclude the last such record and exact duplicate wording, then prefer unused eligible records in the window. If none qualify, offer a choice instead of looping. Never filter out a required return, exact recovery, level-specific hint or assessment wording. A genuine doubt can receive clarification even when no alternate material exists.
+
+After restart reconstruct from the latest provable reset through the current revision. A generated locator still counts by command kind even if its prose expired. Do not infer textual novelty, fetch expired prose or regenerate to fill gaps. If revisions or command kinds needed for the count are missing, conservatively suppress generic explain until a provable reset. Preserve eligible doubts, replies, recovery and finish. An expired teaching locator yields the existing notice. No new history store.
 
 ## 4. Evaluator-bound corrective evidence
 
@@ -141,11 +155,23 @@ Evaluate at issue before the question's own disclosure and again at commitment. 
 
 **Proposed check order**
 
-Rank eligible items lexicographically by known family overlap, recent equivalent-group overlap, previous use, session use count, difficulty distance, difficulty and stable ID. Each overlap or use flag sorts false before true. Unknown scope or a missing history cannot be used to claim an advantage over verified fresh candidates. Treat a global unknown as applying to every item. This is a practice scheduling heuristic only.
+**Proposed practice ordering (D1-F03).** After eligibility filtering, minimize the following tuple from left to right. This replaces the baseline session-count sort only in a future implementation.
+
+`(familyRisk, groupOverlap, previouslyUsed, sessionUses, abs(difficulty − target), difficulty, questionId)`
+
+| Key | Exact comparison |
+|---|---|
+| familyRisk | 2 for a positively recorded matching family even if an unknown marker also exists. Otherwise 1 for global unknown, scoped objective/digest unknown or missing relevant history. Otherwise 0 means no match in the available records only. |
+| groupOverlap | 1 if a question in the latest five distinct compatible outcomes or already issued in this session shares the admitted equivalent group, including the same item. Otherwise 0. |
+| previouslyUsed | 1 if this ID occurs in either of those sets, otherwise 0. This is a bounded observation, never proof of first use. |
+| sessionUses | Count owned current-session issue rows for this ID, including expired and answered rows. Recovery of an issue adds no row. |
+| Difficulty and ID | Prefer shortest distance, then lower numeric difficulty, then ascending full stable question ID by ordinal code units, never locale or insertion order. |
+
+Read the [exposure rows](../../education/instruction/exposureRepo.ts) and [compatible outcomes](../../education/instruction/evidence.ts) in the authorized decision snapshot. A global unknown applies across all objectives and digests for that learner. A scoped unknown affects only its matching objective and digest. No scoped history, a known gap or an unresolved historical group makes the entire target pool uncertain except for known matches, which retain risk 2. With readable scoped records and no such indicators use 0 for unmatched families, even though historical coverage remains unproven. If an old group cannot be resolved, compare only known group matches. Never default a failed database read or missing current alignment to a favorable key. Fail closed on read failure and exclude invalid candidates. Neither risk 0 nor winning the sort authorizes independence. C16 remains partial.
 
 1. Recover or reconcile any existing issue before selecting. Require the active owned target outside detour, no learner-wide conflict, explicit offered check and the capacity in §7.
 2. Keep only admitted aligned definitions matching the exact session, objective, rule, pinned seal and deliverable language. Return from prerequisite support before checking the target. Do not issue a support check for a target-bound session.
-3. Prefer items outside known disclosure families and recent equivalent groups, then unseen question IDs. Use the last five compatible outcomes and current session issue counts. Missing provenance cannot earn a freshness claim. Within the eligible pool rank by fewer session uses, smallest distance to desired difficulty, lower difficulty, then ascending ID. Proposed difficulty is 1 for unknown or difficulty, 2 for mixed or success, 3 only for requested challenge with success and approved material. Until a request is expressible, cap the target at 2.
+3. Apply the tuple above. Target difficulty is 1 for unknown or recent_difficulty and 2 for mixed_evidence or recent_success. Difficulty 3 remains eligible but targeting 3 requires a future authorized challenge request and approved material.
 4. With no provably independent item, offer ordinary practice only, explicitly without independence credit. With no eligible definition, withhold check and offer guidance or finish. Never invent questions, options, keys or grades. A conversational follow-up is ungraded.
 5. Use the existing atomic issuer, preserve the original issue ID, question ID and expiry. Keep question and activity deliveries distinct. Score only through the dedicated answer service.
 
@@ -181,6 +207,24 @@ Future natural speech needs approved voice rights, local operation, verified Eng
 | Timing | Command at most 60 seconds, lease at most 30 seconds, bounded by command and session expiry. Existing check issuance requests 900,000 ms. Actual stored expiry governs. |
 | Transport | Reply and doubt 1–2,000 nonblank UTF-16 code units subject to 8 KiB JSON request limit. Public view at most 32,768 UTF-8 bytes. Reject overflow without cropping evidence. |
 
+### Return capacity inside support (D1-F01)
+
+For each proposed decision compute T = 128 − current revision and I = 256 − all retained session command identities. For a new command use C = min(T, I) before reservation. A legal reclaim of the same pending identity gets its already reserved slot once, never an extra free slot for other actions. Resolve terminal replay first. Block competing work while pending. Recompute from durable rows after restart, failure and at authorization and finalization. Inside the transaction account for the proposed successful step once and project controls from the remaining capacity.
+
+A valid return requires the authorized source, destination, same-topic relation, original target and a resolvable admitted target guidance record under current language and trust rules. Prefer ascending eligible relation ID. A record alone cannot supply capacity. Capacity alone cannot authorize content.
+
+| Proposed action under ordinary P3 gates | Minimum C before action | Effect or refusal |
+|---|---|---|
+| Enter support on eligible help | 3 | Require valid return, available destination and no existing detour. Entry at depth zero leaves return plus finish. |
+| Additional detour help, explain, doubt, reply or continue | 3 | Require valid return and exact eligible support material. Apply depth and repetition limits. No unrestricted detour generation. Leave at least two transitions and two identities. |
+| Explicit return | 2 | Require valid return. Restore original objective at depth zero and leave finish available. |
+| Voluntary finish, including inside support | 1 | Where authorized, allow even without return material. End only on explicit choice. Never convert it to return or credit. |
+| Either budget exhausted | 0 | No fresh transition, even finish. Recover authorized current state or offer a separately authorized session. No silent completion. |
+
+At C = 2 inside support, withhold all optional steps. Offer valid return and voluntary finish. At C = 1 offer only eligible finish. If the return record becomes unavailable, suppress optional detour work and return, preserving authorized finish. Protection, pending commands and session invalidation still take precedence. A rolled-back insertion costs nothing. A retained failed, cancelled or expired reservation costs one identity and no transition. Never refund it on restart. Apply these rules to control projection and POST authorization. They do not alter the P3-R1 outstanding-check exception or final reconciliation.
+
+### Client and transaction rules
+
 - Keep exact launch-protected GET and POST instruction routes. Backend derives learner, session, topic and target authority. No companion access, new permissions or arbitrary tools. GET reads a single snapshot without advancing. Render only current controls. Require revision, opaque step and UUID. Same transport retry uses identical payload and ID within its lifetime. Changed intent gets a new ID. Never persist child text in browser storage.
 - Resolve replay before new choices. Within a write transaction bind the policy, relevant evidence, exposures, selected definitions and learner-wide protection snapshot. Any new selector inputs must enter the same dependency validation. Run inference outside writes. Before atomic finalization recheck lease ownership, cancellation, session, revision, dependencies and protection epoch even if active IDs match again. Reject stale workers and preserve terminal results. No partial progress on failure.
 - Unrestricted delivery requires a matching epoch and no protection. An eligible exact issue alone may be recovered under its own protection. Other protected issues or activities withhold it. Never reuse old content when protection ends. Clear cached displays, controls, pending media and audio on invalidation. An expired retry identity does not erase current durable state.
@@ -193,11 +237,12 @@ On a recovered teaching locator, an expired teaching ledger returns `result_expi
 
 | Gate | Scope for separate approval | Verification before advancing |
 |---|---|---|
-| P2 compatible controller | Pure ranked selection, repetition safeguards, optional entry and ordinary practice using v1 controls and existing locators. Keep current conservative evidence. | Fixed snapshot tie cases, absent records, bounded help, revisions 126–128, expired issue, replay, concurrent protection and restart. |
-| Evidence gate | Decide whether durable mapping selection justifies §4 association. No schema change for generic teaching. Positive independence requires a separately approved provenance design. | Atomic rollback, sequence ties, seal changes, cross-learner exclusion, deletion, replay and unknown history. No V6 authorized. |
-| Content and contract gate | Review variants, scoped corrective links, translations and challenge policy. Optional versioned typed preferences for example, simplify, repeat, language or challenge require approval. A durable cross-session pause would require separate storage review. | Compatibility with old clients, fallback metadata, exact wording and clear refusal of unsupported commands. No proposed change to answer scoring. |
+| 015D-P2 compatible guided teaching controller | Use V5 storage and current v1 contracts. Rank practice, limit repetition, preserve return capacity and retain conservative evidence. | Fixed-snapshot ties, new doubts, absent records, revisions 125–128, expiry, replay, concurrent protection and restart. |
+| 015D-P3 evaluator-bound misconception evidence | §4 association only with separate storage approval. No V6 authorized here. | Atomic rollback, sequence ties, seal changes, cross-learner exclusion and deletion. |
+| 015D-P4 independent understanding provenance and contract extensions | Require separate approval for provenance and any typed example, simplify, repeat, language or challenge requests. Durable cross-session pause requires storage review. | Unknown history, compatibility with old clients, language metadata and unsupported commands. No scoring change. |
+| 015D-P5 teaching quality and behavioral verification | Evaluate reviewed variants, corrective links and translations against the approved behavior. | Check clarity, participation, exact hints, safe recovery and absence of unsupported learning claims. |
 | Frontend coordination | Mahesh renders one current view, accessible keyboard controls, cancel/stop and explicit resume via GET. Local pause is presentation only. | Refresh during check, lost response, multilingual labels, stale audio and denied microphone. |
-| 015E and 015F | Separately authorize media control and subsequent journey evaluation. | Rights, protection, recovery and scenario checks before any learner trial. |
+| 015E and 015F | Gate media control and subsequent journey evaluation separately. | Rights, protection, recovery and scenario checks before any learner trial. |
 
 **015E decision boundary.** Current instructional resources are empty. Future backend decisions must bind an admitted asset or activity ID to learner authority, authorized step and revision, digest, language, rights, exposure family, protection epoch and expiry. Only a validated client interpreter may act. No raw model commands, URLs, paths or scripts. Reject stale acknowledgments and duplicates. A playback event is never assessment evidence.
 
