@@ -86,17 +86,27 @@ export function createPlayback(client: Pick<EducationClient, 'speech'>, sessions
       safely(() => operation?.abort());
       safely(() => resources?.release());
       state = idleSnapshot(cleanup.message);
-      // Notify once per distinct idle presentation in this reset. Even a subscriber
-      // toggling visibility cannot cycle forever. Nested changes always update state.
-      const notified = new Set<string>();
-      while (true) {
-        const next = state;
-        const key = JSON.stringify([next.phase, next.disabled, next.message]);
-        if (notified.has(key)) break;
-        notified.add(key);
-        for (const notify of [...listeners]) if (listeners.has(notify)) safely(notify);
-        if (state === next) break;
-      }
+      // A reader may have missed a return to an earlier presentation. Track the
+      // actual snapshot offered to each listener, and bound only callbacks that
+      // changed authority from the same idle presentation in this reset.
+      const readers = Array.from(listeners, notify => ({
+        notify, last: undefined as PlaybackState | undefined, changed: new Set<string>(),
+      }));
+      let changed;
+      do {
+        changed = false;
+        for (const reader of readers) {
+          if (!listeners.has(reader.notify) || reader.last === state) continue;
+          const key = JSON.stringify([state.phase, state.disabled, state.message]);
+          if (reader.changed.has(key)) continue;
+          reader.last = state;
+          safely(reader.notify);
+          if (reader.last !== state) {
+            reader.changed.add(key);
+            changed = true;
+          }
+        }
+      } while (changed);
     } finally {
       cleanup = undefined;
       if (disposed) listeners.clear();
