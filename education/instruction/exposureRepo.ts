@@ -42,12 +42,13 @@ export function recordExposure(db: StudentDatabase, learner: string, objective: 
   const scope = [learner, objective ?? '*', objective ? digest : '*'];
   const exists = db.prepare('SELECT 1 FROM instruction_exposures WHERE learner_id=? AND objective_key=? AND digest_key=? AND family_key=?');
   const insert = db.prepare('INSERT INTO instruction_exposures VALUES (?,?,?,?,?)');
-  if (exists.get(...scope,'unknown')) return;
+  // Unknown provenance never cancels a later positive disclosure for practice ranking.
   for (const family of (!objective || families === 'unknown' ? ['unknown'] : families)) {
     if (exists.get(...scope,family)) continue;
-    const count = db.prepare('SELECT count(*) AS n FROM instruction_exposures WHERE learner_id=? AND objective_key=? AND digest_key=?').get(...scope)!.n;
+    const count = db.prepare(`SELECT count(*) AS n FROM instruction_exposures
+      WHERE learner_id=? AND objective_key=? AND digest_key=? AND family_key<>'unknown'`).get(...scope)!.n;
     if (Number(count)>=128 || family==='unknown') {
-      insert.run(...scope,'unknown',now);
+      if (!exists.get(...scope,'unknown')) insert.run(...scope,'unknown',now);
       return;
     }
     insert.run(...scope,family,now);

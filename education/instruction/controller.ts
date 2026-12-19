@@ -7,7 +7,8 @@ import { writeTransaction } from '../storage/transaction';
 import { applyInTransaction, type Action } from './checkRepo';
 import { lookupCommand, type Environment, type InstructionRequest, type NextStep } from './commandRepo';
 import { readObjectiveEvidence, type PlanningSignal } from './evidence';
-import { resolveRelations } from './relationships';
+import { canExplain, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
+import { resolveMaterial, resolveRelations } from './relationships';
 import { currentInstruction } from './stateRepo';
 import { bounded, initialView, project, progressRevision } from './projection';
 import type { MaterialPurpose } from './types';
@@ -31,8 +32,9 @@ function snapshot(e: Environment) {
     max(CASE WHEN state='pending' AND expires_ms>? THEN request_id END) AS pending
     FROM instruction_commands WHERE learner_id=? AND session_id=?`).get(now, owner.learnerId, sessionId)!;
   const remaining = 256 - Number(budget.used);
+  const preferred = session.requestedLanguage === 'mr' ? 'mr' : 'en';
   const materials = (catalog?.materials ?? []).filter(m => !m.misconception && m.scope.topicId === session.topicId)
-    .sort((a, b) => Number(b.language === session.requestedLanguage) - Number(a.language === session.requestedLanguage)
+    .sort((a, b) => Number(b.language === preferred) - Number(a.language === preferred)
       || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   function select(objective: ObjectiveId, purposes: MaterialPurpose[], concept?: string | null) {
@@ -46,13 +48,29 @@ function snapshot(e: Environment) {
     const evidence = readObjectiveEvidence(db, owner, index, sessionId, objective, now);
     return select(objective, priorities[evidence.signal], concept);
   }
+  function explanation(objective: ObjectiveId, concept?: string | null, projected?: ProjectedStep) {
+    const candidates = explanations.flatMap(purpose => materials.filter(m => m.scope.objectiveId === objective
+      && m.purpose === purpose && (!concept || m.scope.conceptId === concept)));
+    return rotateExplanation(e, candidates, materials, projected);
+  }
+  function canReturn(target: ObjectiveId, support: NonNullable<NextStep['support']>) {
+    const edge = catalog?.relations.find(r => r.id === support.relation);
+    if (!edge || edge.returnObjectiveId !== target || edge.source.objectiveId !== target
+      || edge.destination.topicId !== session.topicId || edge.destination.objectiveId !== support.objective
+      || (edge.destination.conceptId ?? null) !== support.concept
+      || !['supports','prerequisite'].includes(edge.kind)
+      || !resolveRelations(db, owner, index, sessionId, target, edge.source.conceptId, edge.kind, now)
+        .some(r => r.id === edge.id)) return false;
+    const m = guidance(target);
+    return !!m && !!resolveMaterial(db, owner, index, sessionId, target, m.id, now, true);
+  }
   function detour(objective: ObjectiveId) {
     const relations = (catalog?.relations ?? []).filter(r => r.source.objectiveId === objective
       && (r.kind === 'prerequisite' || r.kind === 'supports') && r.destination.topicId === session.topicId
       && r.returnObjectiveId === objective).sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     for (const relation of relations) {
-      if (!resolveRelations(db, owner, index, sessionId, objective, relation.source.conceptId,
-        relation.kind, now).some(r => r.id === relation.id)) continue;
+      if (!canReturn(objective, { relation: relation.id, objective: relation.destination.objectiveId,
+        concept: relation.destination.conceptId ?? null })) continue;
       const material = select(relation.destination.objectiveId, priorities.unknown, relation.destination.conceptId);
       if (material) return { type: 'material' as const, alternate: true, material: material.id, relation: relation.id };
     }
@@ -60,23 +78,27 @@ function snapshot(e: Environment) {
   function question(objective: ObjectiveId) {
     const aligned = (catalog?.alignments ?? []).filter(a => a.scope.objectiveId === objective
       && a.scope.topicId === session.topicId);
-    const rows = db.prepare(`SELECT question_id, count(*) AS uses FROM question_issues
-      WHERE learner_id=? AND session_id=? GROUP BY question_id`).all(owner.learnerId, sessionId);
-    const counts = new Map(rows.map(row => [row.question_id, Number(row.uses)]));
-    return aligned.sort((a,b) => (counts.get(a.questionId) ?? 0) - (counts.get(b.questionId) ?? 0)
-      || a.difficulty - b.difficulty || (a.questionId < b.questionId ? -1 : 1))[0]?.questionId;
+    if (!aligned.length) return;
+    return practiceQuestion(e, objective, aligned, readObjectiveEvidence(db, owner, index, sessionId, objective, now));
   }
 
   function controls(target: ObjectiveId, revision: number, depth: number, support: NextStep['support'],
-    slots: number): InstructionControl[] {
-    if (slots <= 0 || revision >= 128) return [];
-    if (revision === 127 || slots === 1) return ['finish'];
+    slots: number, projected?: ProjectedStep): InstructionControl[] {
+    const capacity = supportControls(revision, slots, !support || canReturn(target, support));
+    if (!capacity.finish) return [];
+    if (!capacity.return) return ['finish'];
+    if (support && !capacity.optional) return ['return', 'finish'];
     const objective = support?.objective ?? target;
     const concept = support?.concept;
     const allowed: InstructionControl[] = [];
-    if (select(objective, ['example','reinforcement','guide','diagnostic'], concept)) allowed.push('reply','continue');
-    if (!support || select(objective, explanations, concept)) allowed.push('doubt','explain');
-    if (depth < 3 && (select(objective, [helpLevels[depth]], concept) || (!support && revision < 126 && slots > 2 && detour(target)))) {
+    if (select(objective, ['example','reinforcement','guide','diagnostic'], concept)) allowed.push('reply');
+    if (guidance(objective, concept)) allowed.push('continue');
+    const alternative = explanation(objective, concept, projected);
+    // Preserve the existing generation path where no explanatory material is authored.
+    const canGenerate = !support && !select(objective, explanations, concept);
+    if (!support || alternative || select(objective, ['guide','diagnostic'], concept)) allowed.push('doubt');
+    if ((canGenerate || alternative) && canExplain(e, revision, projected)) allowed.push('explain');
+    if (depth < 3 && (select(objective, [helpLevels[depth]], concept) || (!support && capacity.optional && detour(target)))) {
       allowed.push('help');
     }
     if (support) allowed.push('return');
@@ -106,7 +128,9 @@ function snapshot(e: Environment) {
       .get(owner.learnerId, sessionId, state.current_request);
     if (previous?.delivery_epoch !== protection.epoch) {
       if (state.revision === 127 || slots === 1) return ['finish'];
-      return state.support_objective ? ['return', 'finish'] : ['continue', 'finish'];
+      if (!state.support_objective) return ['continue', 'finish'];
+      return canReturn(state.target_objective, { objective: state.support_objective, relation: state.detour_relation!,
+        concept: state.support_concept }) ? ['return', 'finish'] : ['finish'];
     }
     return controls(state.target_objective, state.revision, state.assistance_depth, state.support_objective
       ? { objective: state.support_objective, relation: state.detour_relation!, concept: state.support_concept } : undefined, slots);
@@ -136,7 +160,10 @@ function snapshot(e: Environment) {
         break;
       case 'explain': case 'doubt':
         // A free-form doubt has no exact admitted explanation unless support is restricted to a detour.
-        if (r.kind === 'explain' || state?.support_objective) material = select(objective, explanations, concept);
+        if (r.kind === 'explain' || state?.support_objective) material = explanation(objective, concept);
+        if (!material && state?.support_objective && r.kind === 'doubt') {
+          material = select(objective, ['guide','diagnostic'], concept);
+        }
         if (!material && !state?.support_objective) return 'generate';
         break;
       case 'reply': material = select(objective, ['example','diagnostic','reinforcement','guide'], concept); break;
@@ -145,7 +172,15 @@ function snapshot(e: Environment) {
     if (!material) throw Error('CONTENT_UNAVAILABLE');
     return { type: 'material', material: material.id, alternate: true };
   }
-  return { session, state, protection, available, selectAction, controls, remaining, pending: budget.pending };
+  function after(request: InstructionRequest) {
+    const slots = remaining - (budget.pending === request.requestId ? 0 : 1);
+    return (next: NextStep): InstructionControl[] => {
+      if (next.stage === 'complete' || next.stage === 'check') return [];
+      return controls(request.objective, request.revision + 1, next.depth ?? 0, next.support, slots,
+        { kind: request.kind, next });
+    };
+  }
+  return { session, state, protection, available, selectAction, after, remaining, pending: budget.pending };
 }
 
 export function getInstruction(e: Environment): InstructionView {
@@ -183,9 +218,7 @@ export async function postInstruction(services: EducationApiServices, owner: Env
     const objective = command.kind === 'start' ? command.objectiveId : state?.target_objective;
     if (!objective) throw Error('Stale instructional step');
     const request: InstructionRequest = { kind: command.kind, requestId, revision, step, objective };
-    const slots = current.remaining - (current.pending === requestId ? 0 : 1);
-    e.publicCommand = { payload: command, controls: next => next.stage === 'complete' || next.stage === 'check'
-      ? [] : current.controls(objective, revision + 1, next.depth ?? 0, next.support, slots) };
+    e.publicCommand = { payload: command, controls: current.after(request) };
     if (lookupCommand(e, ledger, request) === 'completed') return { view: committed(e, requestId) };
     if ((state?.revision ?? 0) !== revision || (state?.step_id ?? null) !== step) throw Error('Stale instructional step');
     if (current.protection.activeIds.length || (current.pending && current.pending !== requestId)) throw Error('BUSY');
@@ -222,8 +255,7 @@ export async function postInstruction(services: EducationApiServices, owner: Env
         if (current.state?.revision !== revision || current.state.step_id !== step) throw Error('Stale instructional step');
         if (!current.available(requestId).includes(request.kind)) throw Error('BUSY');
         // A failed competing reservation can change the remaining budget between transactions.
-        const slots = current.remaining - (current.pending === requestId ? 0 : 1);
-        publicCommand.controls = next => current.controls(request.objective, revision + 1, next.depth ?? 0, next.support, slots);
+        publicCommand.controls = current.after(request);
       },
       project(now) { delivered = committed(env(now), requestId); },
     });

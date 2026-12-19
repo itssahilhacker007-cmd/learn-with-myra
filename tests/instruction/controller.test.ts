@@ -181,8 +181,14 @@ test('progressive assistance, approved explanation, honest fallback, terminal co
   }
   assert.ok(!view.controls.includes('help'));
   assert.equal((await f.post('/'+view.sessionId+'/instruction',body(view,{kind:'help'}))).status,409);
+  const previous = view.display;
   view = await f.send(view,{kind:'explain'});
-  assert.deepEqual(view.display,{...instructionExamples.explanation.response.display, requestedLanguage:'mr', fallback:true});
+  assert.ok(view.display.kind === 'material' && view.display.purpose === 'example');
+  assert.equal(view.display.text, 'In this fictional model, turn a marked ball while keeping the lamp still. Compare the mark before and after.');
+  assert.notDeepEqual(view.display, previous);
+  assert.equal(view.display.requestedLanguage, 'mr');
+  assert.equal(view.display.actualLanguage, 'en');
+  assert.equal(view.display.fallback, true);
   assert.equal(f.calls(),0);
   view = await f.send(view,{kind:'finish'});
   assert.deepEqual(view.controls,[]);
@@ -559,4 +565,139 @@ test('provider timeout replays the terminal error and leaves the same step avail
   assert.deepEqual(await f.ok(await f.post(f.route,cmd),504),first);
   assert.equal(f.calls(),1);
   assert.deepEqual(await f.read(),guide);
+});
+
+test('P2 rotates approved material, blocks a third explain before reservation and accepts distinct doubts', async t => {
+  const f = await setup(t);
+  const first = body(await f.begin(), { kind:'explain' });
+  const steps = await f.ok(await f.post(f.route,first));
+  assert.deepEqual(steps.display, instructionExamples.explanation.response.display);
+  assert.deepEqual(await f.ok(await f.post(f.route,first)), steps);
+  assert.ok(steps.controls.includes('explain'));
+  let v = await f.send(steps,{kind:'explain'});
+  assert.ok(v.display.kind === 'material' && v.display.purpose === 'example');
+  assert.equal(f.calls(),0);
+  assert.ok(!v.controls.includes('explain') && v.controls.includes('reply') && v.controls.includes('doubt'));
+  assert.deepEqual(await f.read(),v);
+  assert.equal((await f.post(f.route,body(v,{kind:'explain'}))).status,409);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM instruction_commands').get()!.n,3);
+  for (const text of ['Which side is lit?', 'What changes when I turn it?', 'What if the lamp stays still?']) {
+    v = await f.send(v,{kind:'doubt',text});
+    assert.ok(v.controls.includes('explain'));
+    assert.deepEqual(await f.read(),v);
+  }
+  assert.equal(f.calls(),3);
+  assert.equal(v.progressRevision,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM assessment_attempts').get()!.n,0);
+  v = await f.send(await f.send(v,{kind:'explain'}),{kind:'explain'});
+  assert.ok(!v.controls.includes('explain'));
+  v = await f.send(v,{kind:'reply',text:'I see a mark.'});
+  assert.ok(v.controls.includes('explain'));
+  assert.deepEqual(await f.read(),v);
+});
+
+test('P2 failed generation, retry and expired prose retain the committed generic count across restart', async t => {
+  const f = await setup(t);
+  let v = await f.begin(turning);
+  assert.ok(!v.controls.includes('check'));
+  v = await f.send(v,{kind:'explain'});
+  f.mock(async () => { throw Error('synthetic failure'); });
+  const failed = body(v,{kind:'explain'});
+  for (let i=0;i<2;i++) assert.equal((await f.post(f.route,failed)).status,503);
+  assert.equal(f.calls(),2);
+  assert.deepEqual(await f.read(),v);
+  f.mock(async () => 'The fictional ball turns.');
+  v = await f.send(v,{kind:'explain'});
+  assert.ok(!v.controls.includes('explain'));
+  await f.restart();
+  f.tick(60001);
+  const expired = await f.read();
+  assert.deepEqual(expired.display,{kind:'notice',reason:'result_expired'});
+  assert.ok(!expired.controls.includes('explain') && expired.controls.includes('doubt'));
+  assert.equal((await f.post(f.route,body(expired,{kind:'explain'}))).status,409);
+  assert.equal(f.calls(),3);
+  const answer = await f.send(expired,{kind:'doubt',text:'What moves?'});
+  assert.ok(answer.controls.includes('explain'));
+});
+
+test('P2 detour reserves return and finish at the actual revision and retained identity boundaries', async t => {
+  const f = await setup(t);
+  let v = await f.begin(turning);
+  while (v.revision < 125) v = await f.send(v,{kind:'continue'});
+  v = await leaveIdentities(f,v,3);
+  assert.ok(v.controls.includes('help'));
+  v = await f.send(v,{kind:'help'});
+  assert.equal(v.revision,126);
+  assert.deepEqual(v.controls,['return','finish']);
+  await f.restart();
+  assert.deepEqual(await f.read(),v);
+  for (const kind of ['help','explain','continue'] as const) {
+    assert.equal((await f.post(f.route,body(v,{kind}))).status,409);
+  }
+  v = await f.send(v,{kind:'return'});
+  assert.equal(v.targetObjectiveId,turning);
+  assert.equal(v.revision,127);
+  assert.deepEqual(v.controls,['finish']);
+  v = await f.send(v,{kind:'finish'});
+  assert.equal(v.revision,128);
+  assert.deepEqual(v.controls,[]);
+  assert.deepEqual(await f.read(),v);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM instruction_commands').get()!.n,256);
+});
+
+test('P2 support doubts stay local and return resets the counter without requiring completion', async t => {
+  const f = await setup(t);
+  let v = await f.send(await f.begin(turning),{kind:'help'});
+  for (let i=0;i<2;i++) v = await f.send(v,{kind:'explain'});
+  assert.ok(!v.controls.includes('explain'));
+  v = await f.send(v,{kind:'doubt',text:'Where is the mark?'});
+  assert.ok(v.controls.includes('explain'));
+  assert.equal(f.calls(),0);
+  for (let i=0;i<2;i++) v = await f.send(v,{kind:'explain'});
+  v = await f.send(v,{kind:'return'});
+  assert.ok(v.controls.includes('explain') && !v.controls.includes('return'));
+  assert.deepEqual(await f.read(),v);
+  const again = await f.send(v,{kind:'help'});
+  assert.equal((await f.send(again,{kind:'finish'})).display.kind,'complete');
+});
+
+test('P2 expiry preserves explanation count and practice stays unknown after observed exposure', async t => {
+  const f = await setup(t);
+  let v = await f.begin();
+  for (let i=0;i<2;i++) v = await f.send(v,{kind:'explain'});
+  assert.ok(!v.controls.includes('explain'));
+  const issue = await f.send(v,{kind:'check'});
+  assert.ok(issue.display.kind === 'assessment');
+  const q = issue.display.question;
+  assert.equal(q.questionId,'demo:question:lamp-text');
+  assert.deepEqual(await f.read(),issue);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM question_issues').get()!.n,1);
+  assert.equal(f.db.prepare('SELECT origin_at_issue FROM instruction_checks').get()!.origin_at_issue,'legacy_independence_unknown');
+  f.tick(900001);
+  const resumed = await f.send(await f.read(),{kind:'continue'});
+  assert.ok(!resumed.controls.includes('explain'));
+  const next = await f.send(resumed,{kind:'check'});
+  assert.ok(next.display.kind === 'assessment');
+  assert.equal(next.display.question.questionId,'demo:question:lamp-order');
+});
+
+test('P2 answered check resets the explanation limit exactly once on reconciliation', async t => {
+  const f = await setup(t);
+  let v = await f.begin();
+  // Use two approved explanations and then recover the original guide without resetting the count.
+  for (let i=0;i<2;i++) v = await f.send(v,{kind:'explain'});
+  v = await f.send(v,{kind:'continue'});
+  assert.ok(!v.controls.includes('explain'));
+  const issued = await f.send(v,{kind:'check'});
+  assert.ok(issued.display.kind === 'assessment');
+  const {questionId,questionIssueId} = issued.display.question;
+  assert.equal(questionId,'demo:question:lamp-text');
+  await f.ok(await f.post(f.id+'/answers',{questionId,questionIssueId,clientRequestId:randomUUID(),
+    answer:{kind:'text',text:'marked side'}}));
+  const consume = body(await f.read(),{kind:'continue'});
+  const result = await f.ok(await f.post(f.route,consume));
+  assert.ok(result.controls.includes('explain'));
+  assert.deepEqual(await f.read(),result);
+  assert.deepEqual(await f.ok(await f.post(f.route,consume)),result);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM instruction_checks WHERE consumed_request IS NOT NULL').get()!.n,1);
 });
