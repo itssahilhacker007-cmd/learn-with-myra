@@ -122,3 +122,47 @@ test('ordinary transitions cannot recursively advance an operation from a notifi
   assert.equal(advanced, false);
   assert.equal(owner.snapshot().phase, 'loading');
 });
+
+test('passive observers on both sides of revocation receive the final unavailable snapshot', () => {
+  const owner = createMissionOwner(true);
+  const before: string[] = [];
+  const after: string[] = [];
+  owner.subscribe(() => before.push(owner.snapshot().phase));
+  owner.subscribe(owner.invalidate);
+  owner.subscribe(() => after.push(owner.snapshot().phase));
+  assert.equal(owner.act('enter', owner.snapshot()), false);
+  assert.deepEqual(before, ['loading', 'unavailable']);
+  assert.deepEqual(after, ['unavailable']);
+  assert.equal(owner.snapshot().phase, 'unavailable');
+});
+
+test('a subscriber added mid-pass joins the next notification', () => {
+  const owner = createMissionOwner(true);
+  const phases: string[] = [];
+  owner.subscribe(() => {
+    if (owner.snapshot().phase === 'loading') owner.subscribe(() => phases.push(owner.snapshot().phase));
+  });
+  owner.act('enter', owner.snapshot());
+  assert.deepEqual(phases, []);
+  owner.act('loaded', owner.snapshot());
+  owner.dispose();
+  owner.dispose();
+  assert.deepEqual(phases, ['active', 'disposed']);
+});
+
+test('direct reentrant disposal rejects pending tokens and delivers the terminal snapshot', () => {
+  for (const done of ['loaded', 'completed'] as const) {
+    const owner = createMissionOwner(true);
+    if (done === 'completed') {
+      owner.act('enter', owner.snapshot());
+      owner.act('loaded', owner.snapshot());
+    }
+    const seen: ReturnType<typeof owner.snapshot>[] = [];
+    owner.subscribe(() => seen.push(owner.snapshot()));
+    owner.subscribe(owner.dispose);
+    assert.equal(owner.act(done === 'loaded' ? 'enter' : 'complete', owner.snapshot()), false);
+    assert.deepEqual(seen.map(view => view.phase), [done === 'loaded' ? 'loading' : 'completing', 'disposed']);
+    assert.equal(seen[1], owner.snapshot());
+    assert.equal(owner.act(done, seen[0]), false);
+  }
+});

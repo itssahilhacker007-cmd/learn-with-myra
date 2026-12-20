@@ -31,18 +31,9 @@ interface Props {
   guidance?: React.ReactNode;
 }
 
-// Import mission.css alongside the shell in the future presentation entry point.
-export function MissionShell(props: Props) {
-  const { owner, title, description, actions, guidance, children, onExit, onPending } = props;
-  const view = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
-  const heading = useId();
-  const committed = useRef<Props | null>(null);
-  useLayoutEffect(() => {
-    committed.current = props;
-    return () => { committed.current = null; };
-  }, [props]);
+export function missionHandlers(props: Props, view: MissionSnapshot, committed: React.RefObject<Props | null>) {
+  const { owner, actions, onExit, onPending } = props;
   const isCurrent = () => committed.current === props && owner.snapshot() === view;
-  const copy = { ...labels, ...props.labels };
   function perform(action: StudentAction) {
     if (!isCurrent() || !actions.includes(action) || !owner.act(action, view)) return;
     const pending = owner.snapshot();
@@ -50,6 +41,28 @@ export function MissionShell(props: Props) {
       onPending(pending);
     }
   }
+
+  function exit() {
+    if (view.phase === 'disposed' || !isCurrent()) return;
+    owner.dispose();
+    // Disposal replaces the snapshot. Its subscribers may also replace or unmount the host.
+    if (committed.current === props) onExit();
+  }
+  return { isCurrent, perform, exit };
+}
+
+// Import mission.css alongside the shell in the future presentation entry point.
+export function MissionShell(props: Props) {
+  const { owner, title, description, actions, guidance, children } = props;
+  const view = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
+  const heading = useId();
+  const committed = useRef<Props | null>(null);
+  useLayoutEffect(() => {
+    committed.current = props;
+    return () => { committed.current = null; };
+  }, [props]);
+  const { isCurrent, perform, exit } = missionHandlers(props, view, committed);
+  const copy = { ...labels, ...props.labels };
 
   return <section className="mission-shell" aria-labelledby={heading} lang={props.lang}>
     <header>
@@ -66,11 +79,7 @@ export function MissionShell(props: Props) {
     <div className="mission-actions">
       {buttons[view.phase]?.map(action => <button type="button" key={action}
         disabled={!actions.includes(action)} onClick={() => perform(action)}>{copy[action]}</button>)}
-      {view.phase !== 'disposed' && <button type="button" className="mission-exit" onClick={() => {
-        if (!isCurrent()) return;
-        owner.dispose();
-        onExit();
-      }}>{copy.exit}</button>}
+      {view.phase !== 'disposed' && <button type="button" className="mission-exit" onClick={exit}>{copy.exit}</button>}
     </div>
   </section>;
 }

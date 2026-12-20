@@ -2,7 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MissionShell } from '../../src/student/missions/MissionShell';
+import { MissionShell, missionHandlers } from '../../src/student/missions/MissionShell';
+import type { MissionSnapshot } from '../../src/student/missions/missionState';
 import { createMissionOwner, type MissionOwner } from '../../src/student/missions/missionState';
 
 function render(owner: MissionOwner, overrides: Partial<React.ComponentProps<typeof MissionShell>> = {}) {
@@ -78,4 +79,109 @@ test('Marathi labels and plain text content are preserved without HTML interpret
   const html = render(createMissionOwner(true), { lang: 'mr', title: 'नमुना <script>',
     description: 'आकार निवडा', statusText: { ready: 'तयार' }, labels: { enter: 'सुरू करा', exit: 'बाहेर पडा' } });
   assert.match(html, /lang="mr".*नमुना &lt;script&gt;.*आकार निवडा.*तयार.*सुरू करा.*बाहेर पडा/);
+});
+
+// Simulate the committed ref only. Dispatch through the shell's production handlers.
+function binding() {
+  const owner = createMissionOwner(true);
+  const exits: MissionSnapshot[] = [];
+  const pending: MissionSnapshot[] = [];
+  const props: React.ComponentProps<typeof MissionShell> = {
+    owner, title: 'Sample', description: 'Explore', children: () => null,
+    actions: ['enter', 'complete', 'pause', 'resume'],
+    onExit: () => exits.push(owner.snapshot()), onPending: view => pending.push(view),
+  };
+  const committed: { current: typeof props | null } = { current: props };
+  const handlers = () => missionHandlers(props, owner.snapshot(), committed);
+  return { props, owner, exits, pending, committed, handlers };
+}
+
+for (const change of ['unmount', 'replacement', 'same-owner rebind'] as const) {
+  test('MR-F01 suppresses obsolete Exit on synchronous ' + change, () => {
+    const origin = binding();
+    const next = binding();
+    const before = next.owner.snapshot();
+    origin.owner.subscribe(() => {
+      origin.committed.current = change === 'unmount' ? null : change === 'replacement'
+        ? next.props : { ...origin.props, onExit: next.props.onExit };
+    });
+    origin.handlers().exit();
+    assert.equal(origin.owner.snapshot().phase, 'disposed');
+    assert.deepEqual(origin.exits, []);
+    assert.deepEqual(next.exits, []);
+    assert.equal(next.owner.snapshot(), before);
+  });
+}
+
+test('Exit delegates once after disposal and rejects repeated or terminal handlers', () => {
+  const { owner, handlers, exits } = binding();
+  const { exit } = handlers();
+  const before = owner.snapshot();
+  owner.subscribe(exit);
+  exit();
+  assert.notEqual(owner.snapshot(), before);
+  assert.equal(owner.snapshot().phase, 'disposed');
+  exit();
+  handlers().exit();
+  assert.equal(exits.length, 1);
+  assert.equal(exits[0], owner.snapshot());
+});
+
+test('previous handlers cannot act after replacement, disposal or revocation', () => {
+  for (const change of ['replacement', 'disposal', 'revocation']) {
+    const { owner, handlers, committed, exits, pending } = binding();
+    const previous = handlers();
+    if (change === 'replacement') committed.current = binding().props;
+    else if (change === 'disposal') owner.dispose();
+    else owner.invalidate();
+    const before = owner.snapshot();
+    previous.perform('enter');
+    previous.exit();
+    assert.equal(owner.snapshot(), before);
+    assert.deepEqual(exits, []);
+    assert.deepEqual(pending, []);
+  }
+});
+
+test('only accepted entry and completion delegate the exact pending tokens', () => {
+  const { owner, handlers, pending } = binding();
+  handlers().perform('complete');
+  assert.equal(pending.length, 0);
+  handlers().perform('enter');
+  assert.equal(pending[0], owner.snapshot());
+  assert.equal(pending[0].phase, 'loading');
+  assert.ok(owner.act('loaded', pending[0]));
+  handlers().perform('pause');
+  assert.equal(owner.snapshot().phase, 'paused');
+  handlers().perform('resume');
+  assert.equal(owner.snapshot().phase, 'active');
+  assert.equal(pending.length, 1);
+  handlers().perform('complete');
+  assert.equal(pending.length, 2);
+  assert.equal(pending[1], owner.snapshot());
+  assert.equal(pending[1].phase, 'completing');
+});
+
+test('pending delegation requires both live operation and committed binding', () => {
+  for (const action of ['enter', 'complete'] as const) {
+    for (const change of ['replacement', 'invalidation', 'disposal']) {
+      const { owner, committed, handlers, pending } = binding();
+      if (action === 'complete') {
+        owner.act('enter', owner.snapshot());
+        owner.act('loaded', owner.snapshot());
+      }
+      const next = binding();
+      owner.subscribe(() => {
+        if (change === 'replacement') committed.current = next.props;
+        else if (change === 'invalidation') owner.invalidate();
+        else owner.dispose();
+      });
+      handlers().perform(action);
+      assert.equal(owner.snapshot().phase, change === 'replacement'
+        ? (action === 'enter' ? 'loading' : 'completing')
+        : change === 'invalidation' ? 'unavailable' : 'disposed');
+      assert.deepEqual(pending, []);
+      assert.deepEqual(next.pending, []);
+    }
+  }
 });
