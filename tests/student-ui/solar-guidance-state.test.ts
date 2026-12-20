@@ -16,6 +16,104 @@ function setup() {
   return { guidance, owner, mission, snapshot, apply, subscribe, act, show };
 }
 
+test('GR-F01 a changing getter cannot authorize the ready-only objective', () => {
+  const { mission, owner } = setup();
+  let reads = 0;
+  const supplied: GuidanceId[] = [];
+  Object.defineProperty(supplied, 0, { get() {
+    if (reads >= 3) throw Error('Unexpected fourth read');
+    return ++reads < 3 ? 'question' : 'objective';
+  } });
+  const g = createSolarGuidance(mission, supplied);
+  let publications = 0;
+  g.subscribe(() => { publications++; });
+  const before = g.snapshot();
+  const accepted = g.apply({ kind: 'show', id: 'objective' } as unknown as GuidanceAction,
+    before, owner.snapshot(), () => true);
+  assert.deepEqual({ reads, retained: g.items, accepted, publications },
+    { reads: 1, retained: ['question'], accepted: false, publications: 0 });
+  assert.equal(g.snapshot(), before);
+  assert.ok(g.apply({ kind: 'show', id: 'question' }, before, owner.snapshot(), () => true));
+});
+
+test('custom iterators cannot replace, expand or conceal indexed values', () => {
+  const { mission, owner } = setup();
+  let iterations = 0;
+  function custom(values: unknown[]) {
+    Object.defineProperty(values, Symbol.iterator, { value: function* () {
+      iterations++;
+      yield* choices;
+      yield 'objective';
+    } });
+    return values as GuidanceId[];
+  }
+  const supplied = custom(['example']);
+  const g = createSolarGuidance(mission, supplied);
+  supplied[0] = 'reflection';
+  assert.deepEqual(g.items, ['example']);
+  assert.throws(() => createSolarGuidance(mission, custom(['example', 'example'])), TypeError);
+  assert.throws(() => createSolarGuidance(mission, custom(['objective'])), TypeError);
+  assert.equal(iterations, 0);
+  let calls = 0;
+  g.subscribe(() => { calls++; });
+  const before = g.snapshot();
+  for (const id of ['reflection', 'introduction', 'objective', 'unknown', null, {}, ['example']]) {
+    assert.equal(g.apply({ kind: 'show', id } as GuidanceAction, before, owner.snapshot(), () => true), false);
+  }
+  assert.equal(calls, 0);
+  assert.equal(g.snapshot(), before);
+});
+
+test('rejects sparse, inherited, ready-only and malformed values without coercion', () => {
+  const { mission } = setup();
+  const inherited = Object.setPrototypeOf(new Array(1), { 0: 'question' });
+  const object = { toString() { throw Error('Unexpected coercion'); } };
+  for (const input of [null, {}, 'question', new Array(1), inherited, ['introduction'], ['objective'],
+    ['unknown'], [undefined], [null], [1], [object], [['question']]]) {
+    assert.throws(() => createSolarGuidance(mission, input as GuidanceId[]), TypeError);
+  }
+});
+
+test('invalid captured lengths fail before reading any position, getter failures precede subscription', () => {
+  const { mission, owner } = setup();
+  let subscriptions = 0;
+  const tracked = { ...mission, owner: { ...owner, subscribe(notify: () => void) {
+    subscriptions++;
+    return owner.subscribe(notify);
+  } } };
+  for (const length of [-1, 1.5, NaN, Infinity, '1', 6]) {
+    const input = new Proxy<GuidanceId[]>(['question'], { get(_, key) {
+      if (key === 'length') return length;
+      throw Error('Unexpected position read');
+    } });
+    assert.throws(() => createSolarGuidance(tracked, input), TypeError);
+  }
+  const throwing: GuidanceId[] = ['example', 'reflection'];
+  const failure = Error('Getter failed');
+  Object.defineProperty(throwing, 1, { get() { throw failure; } });
+  assert.throws(() => createSolarGuidance(tracked, throwing), error => error === failure);
+  assert.equal(subscriptions, 0);
+});
+
+test('empty, single and all five selectable items retain the supplied order with one read each', () => {
+  const { mission, owner } = setup();
+  for (const values of [[], ['guidance'], [...choices].reverse()] as GuidanceId[][]) {
+    const reads: PropertyKey[] = [];
+    const input = new Proxy(values, { get(target, key) {
+      reads.push(key);
+      return Reflect.get(target, key);
+    } });
+    const g = createSolarGuidance(mission, input);
+    assert.deepEqual(g.items, values);
+    assert.ok(Object.isFrozen(g.items));
+    for (const id of choices) {
+      assert.equal(g.apply({ kind: 'show', id }, g.snapshot(), owner.snapshot(), () => true), values.includes(id));
+    }
+    assert.deepEqual(reads, ['length', ...values.map((_, index) => String(index))]);
+    g.release();
+  }
+});
+
 test('seven frozen bilingual items, immutable labels and bounded supplied subset', () => {
   assert.deepEqual(Object.keys(material), ['introduction', 'objective', ...choices]);
   for (const inventory of [copy, headings, material]) {

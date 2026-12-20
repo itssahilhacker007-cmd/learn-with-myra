@@ -5,13 +5,27 @@ import type { SolarMission } from './solarState';
 export type GuidanceView = Readonly<{ selected: GuidanceId | null }>;
 export type GuidanceAction = { kind: 'show'; id: GuidanceId } | { kind: 'close' };
 
-// The host supplies a bounded selection from the synthetic inventory and owns mission disposal.
-export function createSolarGuidance(mission: SolarMission, supplied: readonly GuidanceId[]) {
-  if (!Array.isArray(supplied) || supplied.length > choices.length ||
-    new Set(supplied).size !== supplied.length || [...supplied].some(id => !choices.includes(id))) {
+function captureInventory(supplied: readonly GuidanceId[]) {
+  if (!Array.isArray(supplied)) throw new TypeError('Invalid guidance inventory');
+  const length = supplied.length;
+  if (!Number.isSafeInteger(length) || length < 0 || length > choices.length) {
     throw new TypeError('Invalid guidance inventory');
   }
-  const items = Object.freeze([...supplied]);
+  // Ignore custom iterators. Read each own index once, before subscribing to the mission.
+  const captured: GuidanceId[] = [];
+  for (let i = 0; i < length; i++) {
+    if (!Object.hasOwn(supplied, i)) throw new TypeError('Invalid guidance inventory');
+    captured.push(supplied[i]);
+  }
+  if (captured.some((id, i) => !choices.includes(id) || captured.indexOf(id) !== i)) {
+    throw new TypeError('Invalid guidance inventory');
+  }
+  return Object.freeze(captured);
+}
+
+// The host supplies a bounded selection from the synthetic inventory and owns mission disposal.
+export function createSolarGuidance(mission: SolarMission, supplied: readonly GuidanceId[]) {
+  const items = captureInventory(supplied);
   const { owner } = mission;
   const listeners = new Set<{ notify: () => void }>();
   let current: GuidanceView = Object.freeze({ selected: null });
