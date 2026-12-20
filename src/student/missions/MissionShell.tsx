@@ -24,6 +24,8 @@ interface Props {
   labels?: Partial<typeof labels>;
   statusText?: Partial<typeof status>;
   actions: readonly StudentAction[];
+  // A child draft can change before React commits updated action availability.
+  canComplete?: () => boolean;
   onExit: () => void;
   // Resolve with owner.act('loaded' or 'completed', pending) when presentation work ends.
   onPending: (pending: MissionSnapshot) => void;
@@ -32,10 +34,14 @@ interface Props {
 }
 
 export function missionHandlers(props: Props, view: MissionSnapshot, committed: React.RefObject<Props | null>) {
-  const { owner, actions, onExit, onPending } = props;
+  const { owner, onExit, onPending } = props;
   const isCurrent = () => committed.current === props && owner.snapshot() === view;
   function perform(action: StudentAction) {
-    if (!isCurrent() || !actions.includes(action) || !owner.act(action, view)) return;
+    if (!isCurrent() || !props.actions.includes(action)) return;
+    if (action === 'complete' && props.canComplete) {
+      if (view.phase !== 'active' || props.canComplete() !== true || !isCurrent() || !props.actions.includes(action)) return;
+    }
+    if (!owner.act(action, view)) return;
     const pending = owner.snapshot();
     if (committed.current === props && (pending.phase === 'loading' || pending.phase === 'completing')) {
       onPending(pending);

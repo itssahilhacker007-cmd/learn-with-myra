@@ -35,6 +35,99 @@ function start() {
   assert.equal(mission.owner.snapshot().phase, 'active');
   return mission;
 }
+
+function reviewedMission() {
+  const mission = start();
+  positions.forEach(id => {
+    choose(mission, planets[(id + 2) % 8], id);
+    bind(mission).controls()({ kind: 'place' });
+  });
+  bind(mission).controls()({ kind: 'review' });
+  assert.ok(mission.snapshot().reviewed);
+  return mission;
+}
+
+function captureFinish(mission: SolarMission) {
+  const binding = bind(mission);
+  const shell = binding.committed.current;
+  const settle = shell.onPending;
+  const delegated: string[] = [];
+  // Install the observer before creating the production handler, retaining the same binding.
+  shell.onPending = token => { delegated.push(token.phase); settle(token); };
+  const view = mission.owner.snapshot();
+  const handler = missionHandlers(shell, view, binding.committed);
+  const transitions: string[] = [];
+  mission.owner.subscribe(() => transitions.push(mission.owner.snapshot().phase));
+  function finish() { handler.perform('complete'); }
+  function expectRejected() {
+    const before = mission.owner.snapshot();
+    const count = transitions.length;
+    finish();
+    assert.deepEqual({ transitions: transitions.slice(count), delegated }, { transitions: [], delegated: [] });
+    assert.equal(mission.owner.snapshot(), before);
+  }
+  return { ...binding, view, shell, finish, expectRejected, transitions, delegated };
+}
+
+test('SR-F01 captured Finish after Edit loses only arrangement authority', () => {
+  const mission = reviewedMission();
+  const draft = mission.snapshot();
+  const captured = captureFinish(mission);
+  captured.controls()({ kind: 'edit' });
+  assert.notEqual(mission.snapshot(), draft);
+  assert.equal(mission.snapshot().reviewed, false);
+  assert.equal(mission.owner.snapshot(), captured.view);
+  assert.equal(captured.committed.current, captured.shell);
+  captured.expectRejected();
+});
+
+for (const change of ['reset', 'undo', 'remove'] as const) {
+  test('captured Finish cannot complete after editing and ' + change, () => {
+    const mission = reviewedMission();
+    const captured = captureFinish(mission);
+    captured.controls()({ kind: 'edit' });
+    if (change === 'remove') bind(mission).controls()({ kind: 'planet', value: 'Mars' });
+    bind(mission).controls()({ kind: change });
+    assert.equal(mission.snapshot().slots.filter(Boolean).length, change === 'reset' ? 0 : 7);
+    assert.equal(mission.owner.snapshot(), captured.view);
+    captured.expectRejected();
+  });
+}
+
+for (const change of ['pause/resume', 'invalidate', 'dispose', 'replacement'] as const) {
+  test('captured Finish rejected after ' + change, () => {
+    const mission = reviewedMission();
+    const captured = captureFinish(mission);
+    const next = start();
+    const before = next.owner.snapshot();
+    if (change === 'pause/resume') {
+      captured.perform('pause');
+      bind(mission).perform('resume');
+      assert.equal(mission.owner.snapshot().phase, 'active');
+      assert.notEqual(mission.owner.snapshot(), captured.view);
+    } else if (change === 'replacement') captured.committed.current = bind(next).committed.current;
+    else mission.owner[change]();
+    captured.expectRejected();
+    assert.equal(next.owner.snapshot(), before);
+  });
+}
+
+test('only the fresh review can finish once, even for identical placements', () => {
+  const mission = reviewedMission();
+  const old = captureFinish(mission);
+  const prior = mission.snapshot();
+  old.controls()({ kind: 'edit' });
+  bind(mission).controls()({ kind: 'review' });
+  assert.equal(mission.snapshot().slots, prior.slots);
+  assert.notEqual(mission.snapshot(), prior);
+  assert.equal(mission.snapshot().reviewed, true);
+  old.expectRejected();
+  const fresh = captureFinish(mission);
+  fresh.finish();
+  fresh.finish();
+  assert.deepEqual(fresh.transitions, ['completing', 'completed']);
+  assert.deepEqual(fresh.delegated, ['completing']);
+});
 function choose(mission: SolarMission, planet: typeof planets[number], position: typeof positions[number]) {
   bind(mission).controls()({ kind: 'planet', value: planet });
   bind(mission).controls()({ kind: 'position', value: position });
@@ -81,10 +174,20 @@ test('one draft drives controls, SVG and ordered list through move, remove, undo
   assert.match(occupied, /disabled="">Place planet</);
   choose(mission, 'Mars', 4);
   assert.match(render(mission), /<button type="button">Remove planet</);
-  for (const kind of ['place', 'remove', 'undo', 'reset'] as const) {
-    bind(mission).controls()({ kind });
-    checkViews(mission);
-  }
+  bind(mission).controls()({ kind: 'place' });
+  assert.equal(mission.snapshot().slots[3], 'Mars');
+  assert.equal(mission.snapshot().planet, null);
+  assert.match(checkViews(mission), /<title>4 · Mars<\/title>.*aria-label="4 · Mars"/);
+  bind(mission).controls()({ kind: 'planet', value: 'Mars' });
+  assert.match(render(mission), /<button type="button">Remove planet</);
+  bind(mission).controls()({ kind: 'remove' });
+  assert.equal(mission.snapshot().slots[3], null);
+  assert.match(checkViews(mission), /<title>4 · Empty<\/title>.*aria-label="4 · Empty"/);
+  bind(mission).controls()({ kind: 'undo' });
+  assert.equal(mission.snapshot().slots[3], 'Mars');
+  checkViews(mission);
+  bind(mission).controls()({ kind: 'reset' });
+  checkViews(mission);
 });
 
 test('review and explicit shell Finish are required, editing revokes completion', () => {

@@ -49,13 +49,21 @@ export function createSolarMission(eligible: boolean) {
     slots: empty, planet: null, position: null, reviewed: false, canUndo: false,
   });
   let current = initial();
+  let notifying = false;
   function publish(next: Arrangement) {
     current = Object.freeze(next);
-    for (const listener of [...listeners]) {
-      if (current !== next) break;
-      if (listeners.has(listener)) {
-        try { listener(); } catch { /* Keep other views synchronized. */ }
+    // Only the terminal listener below can nest, once, after detaching itself.
+    const outer = notifying;
+    notifying = true;
+    try {
+      for (const listener of [...listeners]) {
+        if (current !== next) break;
+        if (listeners.has(listener)) {
+          try { listener(); } catch { /* Keep other views synchronized. */ }
+        }
       }
+    } finally {
+      notifying = outer;
     }
   }
 
@@ -69,7 +77,7 @@ export function createSolarMission(eligible: boolean) {
   });
 
   function apply(action: Action, draft: Arrangement, view: MissionSnapshot, isCurrent: () => boolean) {
-    if (!action || typeof action !== 'object' || Object.getPrototypeOf(action) !== Object.prototype) return false;
+    if (notifying || !action || typeof action !== 'object' || Object.getPrototypeOf(action) !== Object.prototype) return false;
     const { kind } = action;
     const selection = kind === 'planet' || kind === 'position';
     if (!Object.hasOwn(action, 'kind') || Object.keys(action).length !== (selection ? 2 : 1)

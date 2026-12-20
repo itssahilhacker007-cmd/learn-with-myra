@@ -17,6 +17,96 @@ function setup() {
   return { mission, owner, snapshot, apply, act, place };
 }
 
+test('SR-F02 bounded alternating selection rejects fresh recursive mutations', () => {
+  const { mission, act, snapshot } = setup();
+  let calls = 0, accepted = 0, depth = 0, peak = 0;
+  mission.subscribe(() => {
+    peak = Math.max(peak, ++depth);
+    if (++calls < 8 && act({ kind: 'planet', value: snapshot().planet === 'Earth' ? 'Mars' : 'Earth' })) accepted++;
+    depth--;
+  });
+  assert.ok(act({ kind: 'planet', value: 'Earth' }));
+  assert.deepEqual({ accepted, calls, peak }, { accepted: 0, calls: 1, peak: 1 });
+  assert.equal(snapshot().planet, 'Earth');
+});
+
+test('recursive place, reset and undo cannot change the published selection or its history', () => {
+  const { mission, snapshot, act, place } = setup();
+  place('Mars', 2);
+  act({ kind: 'planet', value: 'Earth' });
+  const original = snapshot();
+  const before: typeof original[] = [];
+  const after: typeof original[] = [];
+  const results: boolean[] = [];
+  let attempted = false;
+  mission.subscribe(() => before.push(snapshot()));
+  const stop = mission.subscribe(() => {
+    if (attempted || !snapshot().position) return;
+    attempted = true;
+    for (const kind of ['place', 'reset', 'undo'] as const) results.push(act({ kind }));
+  });
+  mission.subscribe(() => after.push(snapshot()));
+  assert.ok(act({ kind: 'position', value: 3 }));
+  stop();
+  assert.deepEqual(results, [false, false, false]);
+  assert.equal(before.length, 1);
+  assert.equal(after.length, 1);
+  assert.equal(before[0], snapshot());
+  assert.equal(after[0], snapshot());
+  assert.equal(snapshot().slots, original.slots);
+  assert.deepEqual(snapshot(), { ...original, position: 3 });
+  assert.ok(act({ kind: 'place' }));
+  assert.ok(act({ kind: 'undo' }));
+  assert.equal(snapshot().slots, original.slots);
+  assert.ok(act({ kind: 'undo' }));
+  assert.equal(snapshot().canUndo, false);
+});
+
+test('subscriber failure and nested Edit preserve review and permit a later explicit edit', () => {
+  const { mission, snapshot, act, place } = setup();
+  positions.forEach(id => place(planets[id - 1], id));
+  const observed: boolean[] = [];
+  let nested: boolean | undefined;
+  mission.subscribe(() => { throw Error('observer'); });
+  mission.subscribe(() => {
+    if (snapshot().reviewed) nested = act({ kind: 'edit' });
+    observed.push(snapshot().reviewed);
+  });
+  assert.ok(act({ kind: 'review' }));
+  assert.equal(nested, false);
+  assert.ok(snapshot().reviewed);
+  assert.ok(act({ kind: 'edit' }));
+  assert.deepEqual(observed, [true, false]);
+});
+
+for (const interrupt of ['invalidate', 'dispose'] as const) {
+  test(interrupt + ' supersedes one ordinary publication with one final empty draft', () => {
+    const { mission, owner, snapshot, act, place } = setup();
+    place('Mars', 2);
+    const before: ReturnType<typeof snapshot>[] = [];
+    const after: ReturnType<typeof snapshot>[] = [];
+    let depth = 0, peak = 0;
+    mission.subscribe(() => before.push(snapshot()));
+    mission.subscribe(() => {
+      peak = Math.max(peak, ++depth);
+      if (snapshot().planet) owner[interrupt]();
+      depth--;
+    });
+    mission.subscribe(() => after.push(snapshot()));
+    act({ kind: 'planet', value: 'Earth' });
+    assert.equal(owner.snapshot().phase, interrupt === 'dispose' ? 'disposed' : 'unavailable');
+    assert.equal(peak, 2);
+    assert.equal(before.length, 2);
+    assert.equal(before[0].planet, 'Earth');
+    assert.equal(before[1], snapshot());
+    assert.equal(after.length, 1);
+    assert.equal(after[0], snapshot());
+    assert.deepEqual(snapshot(), createSolarMission(false).snapshot());
+    owner.dispose();
+    assert.equal(after.length, 1);
+  });
+}
+
 test('eight local objects and eight positions with immutable snapshots', () => {
   assert.deepEqual(planets, ['Earth', 'Jupiter', 'Mars', 'Mercury', 'Neptune', 'Saturn', 'Uranus', 'Venus']);
   assert.deepEqual(planets.map(p => marathi[p]), ['पृथ्वी', 'गुरू', 'मंगळ', 'बुध', 'वरुण', 'शनी', 'अरुण', 'शुक्र']);

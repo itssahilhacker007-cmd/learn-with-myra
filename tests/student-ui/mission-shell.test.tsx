@@ -96,6 +96,31 @@ function binding() {
   return { props, owner, exits, pending, committed, handlers };
 }
 
+test('completion guard is synchronous, optional and cannot supersede shell authority', () => {
+  for (const mode of ['allow', 'deny', 'replace', 'pause', 'revoke', 'stale binding', 'stale view', 'disabled']) {
+    const { owner, props, pending, committed, handlers } = binding();
+    let calls = 0;
+    props.canComplete = () => {
+      calls++;
+      if (mode === 'replace') committed.current = binding().props;
+      if (mode === 'pause') owner.act('pause', owner.snapshot());
+      if (mode === 'revoke') props.actions = ['pause'];
+      return mode !== 'deny';
+    };
+    handlers().perform('enter');
+    assert.ok(owner.act('loaded', pending[0]));
+    const captured = handlers();
+    if (mode === 'stale binding') committed.current = null;
+    if (mode === 'stale view') owner.act('pause', owner.snapshot());
+    if (mode === 'disabled') props.actions = ['pause'];
+    captured.perform('complete');
+    assert.equal(calls, ['stale binding', 'stale view', 'disabled'].includes(mode) ? 0 : 1, mode);
+    assert.equal(owner.snapshot().phase, mode === 'allow' ? 'completing'
+      : mode === 'pause' || mode === 'stale view' ? 'paused' : 'active', mode);
+    assert.equal(pending.length, mode === 'allow' ? 2 : 1, mode);
+  }
+});
+
 for (const change of ['unmount', 'replacement', 'same-owner rebind'] as const) {
   test('MR-F01 suppresses obsolete Exit on synchronous ' + change, () => {
     const origin = binding();

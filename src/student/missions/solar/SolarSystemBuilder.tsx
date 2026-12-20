@@ -29,6 +29,7 @@ export function solarPresentation({ mission, lang, onExit }: Props, draft: Arran
       ? 'ग्रह आणि स्थान निवडा. मग ग्रह ठेवा. या प्रतिकृतीतील आकार आणि अंतरं प्रमाणानुसार नाहीत. रंग आणि रेषा फक्त संकेत आहेत.'
       : 'Choose a planet and a position, then place it. This model is not to scale. Colors and paths are illustrative.',
     actions: draft.reviewed && full(draft.slots) ? ['enter', 'pause', 'resume', 'complete'] : ['enter', 'pause', 'resume'],
+    canComplete: () => mission.snapshot() === draft && draft.reviewed && full(draft.slots),
     onPending(pending) {
       if (pending.phase === 'loading') owner.act('loaded', pending);
       if (pending.phase === 'completing') owner.act('completed', pending);
