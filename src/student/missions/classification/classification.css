@@ -1,0 +1,78 @@
+.classification-mission {
+  min-inline-size: 0;
+  font-family: system-ui, "Nirmala UI", Mangal, sans-serif;
+}
+
+.classification-workspace,
+.classification-workspace :is(aside, .cosmic-detail) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.classification-workspace :is(h3, h4) {
+  margin: 0 0 .5rem;
+  color: #12665C;
+}
+
+.classification-workspace .mission-actions.cosmic-cards,
+.classification-workspace .cosmic-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: .75rem;
+}
+
+.classification-workspace .mission-actions.cosmic-cards button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .25rem;
+  background: #172B43;
+  border: 3px solid #172B43;
+  padding: .5rem;
+  line-height: 1.4;
+}
+
+.classification-workspace .cosmic-cards svg {
+  width: min(100%, 7rem);
+  margin-block: auto;
+}
+
+.classification-workspace .cosmic-cards small {
+  font-size: .9rem;
+  color: #FFF0C2;
+}
+
+.classification-workspace .mission-actions [aria-pressed="true"] {
+  box-shadow: inset 0 0 0 3px #FFF0C2;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.classification-workspace .mission-actions [aria-disabled="true"] {
+  background: transparent;
+  color: #172B43;
+  border-style: dashed;
+  cursor: default;
+}
+
+.classification-workspace .cosmic-groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.classification-workspace :is(.cosmic-detail, .cosmic-groups section) {
+  padding: 1rem;
+  border-radius: 1rem;
+  background: white;
+  border: 1px solid #aec9c4;
+}
+
+.classification-workspace .cosmic-detail {
+  margin-block-start: 1rem;
+  border-inline-start: .375rem solid #12665C;
+}
+
+.classification-workspace .cosmic-groups ul {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
