@@ -1,0 +1,67 @@
+.satellite-mission {
+  min-inline-size: 0;
+  font-family: system-ui, "Nirmala UI", Mangal, sans-serif;
+}
+
+.satellite-mission :is(.satellite-workspace, .satellite-views, aside, figcaption) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.satellite-mission .satellite-views {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: center;
+}
+
+.satellite-mission :is(figure, fieldset) {
+  min-inline-size: 0;
+  margin: 0;
+  border: 1px solid #b4cbc6;
+  border-radius: 1rem;
+  padding: clamp(.5rem, 2vw, 1rem);
+  background: white;
+}
+
+.satellite-mission :is(h3, legend, strong) {
+  font-size: 1.125rem;
+  font-weight: 700;
+  margin: 0;
+  max-inline-size: 100%;
+  color: #12665C;
+}
+
+.satellite-mission figure svg {
+  display: block;
+  inline-size: min(100%, 30rem);
+  margin: .625rem auto 0;
+  background: #172B43;
+  border-radius: 1rem;
+  text-anchor: middle;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.satellite-mission .satellite-key {
+  display: flex;
+  justify-content: space-evenly;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-block-start: .5rem;
+  font-weight: 600;
+}
+
+.satellite-mission .satellite-reading {
+  background: #FFF0C2;
+  padding: 1rem;
+  border-radius: 1rem;
+}
+
+.satellite-mission fieldset > p { margin-block-end: .75rem; }
+.satellite-mission fieldset [role="status"] { margin-block-start: .75rem; }
+.satellite-mission button svg { vertical-align: middle; margin-inline-end: .5rem; }
+.satellite-mission .mission-actions [aria-pressed="true"] {
+  background: #172B43;
+  text-decoration: underline;
+  text-underline-offset: .25em;
+}
