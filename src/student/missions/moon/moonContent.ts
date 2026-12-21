@@ -20,7 +20,9 @@ export const labels = Object.freeze({
   rays: pair('Light comes from the right. About half of the Moon always gets sunlight. The numbered path runs counterclockwise.',
     'प्रकाश उजवीकडून येतो. चंद्राचा सुमारे अर्धा भाग नेहमी सूर्यप्रकाशात असतो. क्रमांक घड्याळाच्या काट्यांच्या उलट दिशेने वाढतात.'),
   disk: pair('View from Earth', 'पृथ्वीवरून दिसणारा चंद्र'),
-  view: pair('North is up here. Your view may be tilted. We see different amounts of the sunlit half as the Moon moves. Earth’s shadow does not cause these phases.',
+  view: pair('We see the Moon because sunlight reflects off its surface and reaches our eyes. ' +
+    'North is up here. Your view may be tilted. We see different amounts of the sunlit half as the Moon moves. Earth’s shadow does not cause these phases.',
+    'सूर्याचा प्रकाश चंद्राच्या पृष्ठभागावरून परावर्तित होऊन आपल्या डोळ्यांपर्यंत पोहोचतो. त्यामुळे आपल्याला चंद्र दिसतो. ' +
     'येथे उत्तर दिशा वर आहे. तुम्हाला चंद्र वेगळ्या कोनातून दिसू शकतो. चंद्र फिरताना त्याच्या उजळ अर्ध्या भागापैकी आपल्याला कधी कमी तर कधी जास्त भाग दिसतो. या कला पृथ्वीच्या सावलीमुळे होत नाहीत.'),
   cycle: pair('Explore the orbit · After 8 we return to 1', 'कक्षा पाहा · ८ नंतर पुन्हा १'),
   previous: pair('Previous position', 'मागचे स्थान'),

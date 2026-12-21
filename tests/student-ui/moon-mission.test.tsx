@@ -23,6 +23,11 @@ function host(lang: Language = 'en') {
   return { session, element, bind, render: () => renderToStaticMarkup(element), exits: () => exits };
 }
 
+const reflectedLight = {
+  en: /We see the Moon because sunlight reflects off its surface and reaches our eyes/,
+  mr: /सूर्याचा प्रकाश चंद्राच्या पृष्ठभागावरून परावर्तित होऊन आपल्या डोळ्यांपर्यंत पोहोचतो[.।]? त्यामुळे आपल्याला चंद्र दिसतो/,
+};
+
 for (const lang of ['en', 'mr'] as const) {
   test(lang + ' deliberate entry, semantic controls, optional reflection and neutral Finish', () => {
     const h = host(lang);
@@ -34,6 +39,19 @@ for (const lang of ['en', 'mr'] as const) {
     h.bind().perform('enter');
     const view = h.session.owner.snapshot();
     const active = h.render();
+    // Check ordinary caption text before opening any optional prompt.
+    const captions = Array.from(active.matchAll(/<figcaption>([\s\S]*?)<\/figcaption>/g), m => m[1]);
+    const paragraphs = captions.flatMap(caption =>
+      Array.from(caption.matchAll(/<p>([^<]+)<\/p>/g), m => m[1])).join(' ');
+    assert.match(paragraphs, reflectedLight[lang]);
+    assert.doesNotMatch(active, reflectedLight[lang === 'en' ? 'mr' : 'en']);
+    assert.match(captions.join(' '), lang === 'en' ? /About half of the Moon always gets sunlight/
+      : /चंद्राचा सुमारे अर्धा भाग नेहमी सूर्यप्रकाशात असतो/);
+    assert.match(paragraphs, lang === 'en' ? /different amounts of the sunlit half as the Moon moves/
+      : /चंद्र फिरताना.*कधी कमी तर कधी जास्त भाग दिसतो/);
+    assert.match(paragraphs, lang === 'en' ? /shadow does not cause these phases/ : /या कला पृथ्वीच्या सावलीमुळे होत नाहीत/);
+    assert.match(active, lang === 'en' ? /not to scale.*angles.*not dates or equal times.*orbit is tilted.*leave out eclipses/
+      : /प्रमाणात नाहीत.*कोन दाखवतात.*तारखा किंवा समान कालावधी नाहीत.*कक्षा कललेली.*ग्रहणे दाखवलेली नाहीत/);
     assert.match(active, /<h2 .*<h3>.*<svg .*aria-hidden="true".*<figcaption>.*<fieldset><legend>/);
     assert.match(active, /role="status" aria-atomic="true"/);
     for (const pair of [labels.previous, labels.next, labels.reset, labels.cycle, labels.help, labels.earth,
