@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { AssessmentCatalog } from '../../education/assessment/catalog';
@@ -263,3 +266,114 @@ test('V6 lower-level trusted outcomes cannot manufacture mappings or suppress ev
     assert.equal(svc.submit(l.context,l.sessionId,{...req,questionIssueId:q.questionIssueId}).kind,'graded');
     assert.equal(links(db).length,1);
   }));
+
+type HistoricalAttempt = { question: QuestionId; correct: boolean; sequence?: number };
+
+function historicalFixture() {
+  const db = new StudentDatabase(new DatabaseSync(':memory:'), ':memory:');
+  applyMigrations(db, STORAGE_MIGRATIONS.slice(0, 5));
+  const { index, assessment } = syntheticApiCatalog();
+  function learner() {
+    const binding = { bindingKey: randomUUID(), secret: SYNTHETIC_LEDGER.secret };
+    createSyntheticLearner(db, 'en', binding, 1000);
+    const owner = new SyntheticIdentityResolver(db, binding).resolve();
+    const id = createLearningSession(db, owner, index, scope, 1000, 10000).sessionId;
+    function seed(rows: HistoricalAttempt[], otherObjective = false) {
+      const target = otherObjective ? 'demo:objective:describe-turning' : objective;
+      const session = otherObjective ? createLearningSession(db, owner, index,
+        { ...scope, objectiveId: target }, 1000, 10000).sessionId : id;
+      for (const { question, correct, sequence } of rows) {
+        const issue = 'issue:' + randomUUID(), attempt = 'attempt:' + randomUUID();
+        db.prepare(`INSERT INTO question_issues VALUES (?,?,?,?,?,'choice',?,
+          'synthetic-assessment-2','answered',1000,5000)`).run(issue, owner.learnerId, session, question, target, index.digest);
+        db.prepare(`INSERT INTO assessment_attempts VALUES (?,?,?,?,'choice',?,?,
+          'synthetic-assessment-2',1200,0)`).run(attempt, owner.learnerId, session, issue,
+          Number(correct), correct ? 'synthetic-correct' : 'synthetic-incorrect');
+        if (sequence !== undefined) db.prepare('INSERT INTO assessment_attempt_order VALUES (?,?)').run(sequence, attempt);
+      }
+    }
+    const read = (connection = db) => readObjectiveEvidenceSnapshot(connection,
+      new SyntheticIdentityResolver(connection, binding).resolve(), index, id, objective, now);
+    function score(answer: StudentAnswer) {
+      const svc = service(db, assessment);
+      svc.issue(owner, id, a, 5000);
+      const questionIssueId = getCurrentOwnedIssue(db, owner, id, a, now).issueId as QuestionIssueId;
+      svc.submit(owner, id, { questionId: a, questionIssueId, answer, clientRequestId: randomUUID() });
+    }
+    return { seed, read, score };
+  }
+  return { db, learner };
+}
+
+test('D3B-F01: unordered correct V5 attempt remains unknown through V6 and restart', t => {
+  const { db, learner } = historicalFixture();
+  const dir = mkdtempSync(join(tmpdir(), 'myra-v5-order-'));
+  const file = join(dir, 'isolated.sqlite');
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const l = learner();
+  l.seed([{ question: a, correct: true }]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('SELECT count(*) n FROM assessment_attempt_order').get()?.n, 0);
+  db.prepare('VACUUM INTO ?').run(file);
+  for (const phase of ['upgrade', 'restart']) {
+    const copy = new StudentDatabase(new DatabaseSync(file), file);
+    try {
+      assert.equal(copy.prepare('PRAGMA user_version').get()?.user_version, phase === 'upgrade' ? 5 : 6);
+      applyMigrations(copy);
+      const result = l.read(copy);
+      assert.deepEqual([result.evidence.signal, result.sequences], ['unknown', []]);
+      assert.deepEqual(result.evidence.outcomes, []);
+      assert.deepEqual(result.vector, []);
+      assert.equal(copy.prepare('SELECT count(*) n FROM assessment_attempts').get()?.n, 1);
+      assert.equal(copy.prepare('SELECT count(*) n FROM assessment_attempt_order').get()?.n, 0);
+    } finally { copy.close(); }
+  }
+});
+
+test('D3B-F01: gaps cannot manufacture difficulty, success or mixed evidence or displace a valid result', t => {
+  const { db, learner } = historicalFixture();
+  t.after(() => db.close());
+  const b = 'demo:question:lamp-b';
+  const empty = learner(), success = learner(), singleWrong = learner(), difficulty = learner(), mixed = learner();
+  empty.seed([{ question: a, correct: false }, { question: b, correct: false }]);
+  success.seed([{ question: a, correct: true, sequence: 1 }, { question: b, correct: false },
+    { question: a, correct: false, sequence: 2 ** 53 }]);
+  singleWrong.seed([{ question: a, correct: false, sequence: 2 }, { question: b, correct: true }]);
+  difficulty.seed([{ question: a, correct: false, sequence: 3 }, { question: b, correct: false, sequence: 4 },
+    { question: 'demo:question:lamp-c', correct: true, sequence: 0 }]);
+  mixed.seed([{ question: a, correct: true, sequence: 5 }, { question: b, correct: false, sequence: 6 },
+    { question: a, correct: false, sequence: -1 }]);
+  applyMigrations(db);
+  for (const [l, signal, sequences] of [[empty, 'unknown', []], [success, 'recent_success', [1]],
+    [singleWrong, 'unknown', [2]], [difficulty, 'recent_difficulty', [4,3]], [mixed, 'mixed_evidence', [6,5]]] as const) {
+    const result = l.read();
+    assert.equal(result.evidence.signal, signal);
+    assert.deepEqual(result.sequences, sequences);
+    assert.deepEqual(result.vector.map(row => row.sequence), sequences);
+    assert.equal(result.evidence.outcomes.length, sequences.length);
+  }
+});
+
+test('D3B-F01: only relevant gaps suppress corrections, including gaps outside the latest five', t => {
+  const { db, learner } = historicalFixture();
+  t.after(() => db.close());
+  const incomplete = learner(), isolated = learner();
+  incomplete.seed([{ question: a, correct: true }, { question: 'demo:question:old-gap', correct: false }]);
+  incomplete.seed(Array.from({ length: 5 }, (_, i) => ({
+    question: `demo:question:ordered-${i}` as QuestionId, correct: true, sequence: i + 1,
+  })));
+  isolated.seed([{ question: 'demo:question:turning', correct: false }], true);
+  applyMigrations(db);
+  isolated.score(wrong);
+  assert.deepEqual(isolated.read().sequences, [6]);
+  assert.equal(isolated.read().vector[0].eligible, true);
+  incomplete.score(wrong);
+  const result = incomplete.read();
+  assert.deepEqual(result.sequences, [7,5,4,3,2]);
+  assert.equal(result.vector[0].mapping, 'synthetic-facing-side-confusion');
+  assert.ok(result.vector.every(row => !row.eligible));
+  incomplete.score(right);
+  assert.deepEqual(incomplete.read().sequences, [8,5,4,3,2]);
+  assert.ok(incomplete.read().vector.every(row => !row.eligible && !row.mapping));
+  assert.equal(isolated.read().vector[0].eligible, true);
+});

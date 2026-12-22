@@ -35,19 +35,23 @@ export function readObjectiveEvidenceSnapshot(db: StudentDatabase, owner: Author
     const binding = [session.learnerId, objectiveId, index.digest, index.packageId, index.contentVersion];
     const stored = db.prepare(`SELECT state,last_revision FROM objective_progress WHERE learner_id=? AND objective_id=?
       AND curriculum_digest=? AND curriculum_package_id=? AND curriculum_content_version=?`).get(...binding);
-    const rows = db.prepare(`WITH ranked AS (
+    // Detect gaps across the whole compatible scope before filtering. Only ordered
+    // attempts can rank, but any gap still disqualifies targeted corrections.
+    const rows = db.prepare(`WITH compatible AS (
       SELECT q.question_id, a.correct, o.sequence, a.attempt_id, q.issue_id, q.session_id, q.learner_id,
         q.assessment_definition_seal, q.answer_kind, a.answer_kind AS submitted_kind, s.objective_id AS restriction,
-        count(*) FILTER (WHERE o.sequence IS NULL OR o.sequence NOT BETWEEN 1 AND 9007199254740991) OVER () AS unordered,
-        row_number() OVER (PARTITION BY q.question_id ORDER BY o.sequence DESC) AS position
+        count(*) FILTER (WHERE o.sequence IS NULL OR o.sequence NOT BETWEEN 1 AND 9007199254740991) OVER () AS unordered
       FROM assessment_attempts a LEFT JOIN assessment_attempt_order o ON o.attempt_id=a.attempt_id
       JOIN question_issues q ON (q.learner_id,q.session_id,q.issue_id)=(a.learner_id,a.session_id,a.issue_id)
       JOIN learning_sessions s ON (s.learner_id,s.session_id)=(q.learner_id,q.session_id)
       WHERE a.learner_id=? AND q.objective_id=? AND q.curriculum_digest=?
         AND s.curriculum_package_id=? AND s.curriculum_content_version=? AND s.curriculum_digest=q.curriculum_digest
         AND s.topic_id=? AND s.chapter_id=? AND q.assessment_rule_version=? AND a.assessment_rule_version=?
-        AND q.state='answered')
-      , recent AS (SELECT * FROM ranked WHERE position=1 ORDER BY sequence DESC LIMIT 5)
+        AND q.state='answered'),
+      ranked AS (
+        SELECT *, row_number() OVER (PARTITION BY question_id ORDER BY sequence DESC) AS position
+        FROM compatible WHERE sequence BETWEEN 1 AND 9007199254740991),
+      recent AS (SELECT * FROM ranked WHERE position=1 ORDER BY sequence DESC LIMIT 5)
       SELECT r.*,m.mapping_id,c.definition_digest FROM recent r
       LEFT JOIN assessment_misconception_evidence m USING(attempt_id)
       LEFT JOIN instruction_checks c USING(learner_id,session_id,issue_id)
