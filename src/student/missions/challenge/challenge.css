@@ -1,0 +1,80 @@
+.challenge-preview {
+  min-inline-size: 0;
+  color: #172B43;
+  background: #FAF8F2;
+  border-radius: 1.25rem;
+  font-family: system-ui, "Nirmala UI", Mangal, sans-serif;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.challenge-preview :is(h3, h4) { margin: 0; }
+.challenge-preview .mission-shell header p {
+  border-inline-start: .3rem solid #12665C;
+  padding: .75rem;
+  background: #FFF0C2;
+  margin-block-start: .75rem;
+}
+
+.challenge-preview .challenge-overview { padding: 0 clamp(.875rem, 3vw, 2rem) 1rem; }
+.challenge-preview :is(.challenge-overview ul, .challenge-review, .challenge-columns) {
+  display: grid;
+  gap: 1rem;
+  padding: 0;
+  margin-block: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+}
+
+.challenge-preview .challenge-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+}
+
+.challenge-preview :is(li, .challenge-card, nav) {
+  background: white;
+  border: 1px solid #c6d5d3;
+  border-radius: 1rem;
+  padding: 1rem;
+  min-inline-size: 0;
+}
+
+.challenge-preview .challenge-overview li {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  font-weight: 700;
+}
+
+.challenge-preview svg { flex: none; color: #12665C; }
+.challenge-preview :is(nav, .challenge-card) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+}
+
+.challenge-preview .challenge-review { padding-inline-start: 1.5rem; column-gap: 2rem; }
+.challenge-preview .challenge-review .mission-actions { margin-block-start: .75rem; }
+.challenge-preview fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.challenge-preview legend { font-weight: 700; max-inline-size: 100%; padding: 0; }
+
+.challenge-preview label {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  min-block-size: 44px;
+  padding: .5rem .75rem;
+  margin-block-start: .625rem;
+  border: 2px solid #97a7b5;
+  border-radius: .875rem;
+  cursor: pointer;
+}
+
+.challenge-preview input { flex: none; accent-color: #172B43; inline-size: 1.2rem; block-size: 1.2rem; }
+.challenge-preview .challenge-jump button { padding: .5rem; min-inline-size: min(44px, 100%); }
+.challenge-preview label:has(:checked),
+.challenge-preview .mission-actions :is([aria-current="step"], [aria-pressed="true"]) {
+  color: #172B43;
+  background: #FFF0C2;
+  border-color: #172B43;
+  box-shadow: inset 0 0 0 1px #172B43;
+}
