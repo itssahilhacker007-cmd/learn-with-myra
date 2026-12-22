@@ -830,6 +830,11 @@ test('V6 01,07,15: exact check correction survives restart, safe replay and lear
   assert.equal((await post()).display.kind,'notice');
   assert.deepEqual(stored(),receipt);
   assert.equal(f.calls(),0);
+  const practice=await f.send(await f.read(),{kind:'continue'});
+  const fresh=await f.send(practice,{kind:'check'});
+  assert.ok(fresh.display.kind==='assessment');
+  assert.equal(f.db.prepare('SELECT origin_at_issue FROM instruction_checks WHERE issue_id=?')
+    .get(fresh.display.question.questionIssueId)?.origin_at_issue,'legacy_independence_unknown');
 });
 
 test('V6 corrective fallback, rotation and reconciliation never substitute a different attempt',async t=>{
@@ -877,4 +882,35 @@ test('V6 05,14: unmapped teaching material falls back, uncertainty keeps conclus
     answer:{kind:'text',text:'fictional unrelated wording'}}),422);
   assert.deepEqual(history(),before);
   assert.deepEqual(await f.read(),issued);
+});
+
+test('P4 worked receipt survives HTTP recovery without exposing private provenance or changing practice order',async t=>{
+  const f=await setup(t);
+  const worked=await f.send(await f.begin(),{kind:'reply',text:'I can see the mark.'});
+  assert.ok(worked.display.kind==='material' && worked.display.purpose==='example');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM assessment_attempts').get()?.n,0);
+  let v=worked;
+  // The seven-key policy still prefers less exposed families first.
+  for(const id of ['demo:question:lamp-text','demo:question:lamp-order']){
+    const issued=await f.send(v,{kind:'check'});
+    assert.ok(issued.display.kind==='assessment');
+    assert.equal(issued.display.question.questionId,id);
+    f.tick(900001);
+    v=await f.send(await f.read(),{kind:'continue'});
+  }
+  const issued=await f.send(v,{kind:'check'});
+  assert.ok(issued.display.kind==='assessment');
+  const {questionId,questionIssueId}=issued.display.question;
+  assert.equal(questionId,'demo:question:lamp-a');
+  await f.restart();
+  assert.deepEqual(await f.read(),issued);
+  const answer={questionId,questionIssueId,answer:{kind:'choice',optionId:'marked-side'},clientRequestId:randomUUID()};
+  const result=await f.ok(await f.post(f.id+'/answers',answer));
+  assert.equal(result.correct,true);
+  const view=await f.send(await f.read(),{kind:'continue'});
+  assert.deepEqual(await f.ok(await f.post(f.id+'/answers',answer)),result);
+  const row=f.db.prepare('SELECT * FROM instruction_checks WHERE issue_id=?').get(questionIssueId)!;
+  assert.equal(row.origin_at_issue,'known_assisted');
+  assert.equal(row.final_origin,'known_assisted');
+  assert.doesNotMatch(JSON.stringify([worked,issued,result,view]),/aidV1|known_assisted|known_independent|origin_at_issue|:exposure:|definition_digest|issued_request|attempt_sequence/);
 });

@@ -1,4 +1,4 @@
-import { recordExposure, recordQuestionExposure } from '../instruction/exposureRepo';
+import { recordUnclassifiedResource, recordQuestionExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { ActivityId, CompleteActivityRequest, CompleteActivityResponse, GameDefinition,
   QuestionDelivery, StartActivityResponse, SubjectId } from '../../shared/education/contracts.v1';
@@ -259,7 +259,9 @@ export function completeActivityInTransaction(db: StudentDatabase, context: Auth
       .run(learnerId, runId, nowMs, entry.activityRuleVersion,
         outcome.score?.earned ?? null, outcome.score?.possible ?? null, revision);
   }
-  for (const objective of entry.game.objectiveIds) recordExposure(db,learnerId,objective,catalog.index.digest,'unknown',nowMs);
+  for (const objective of entry.game.objectiveIds) {
+    recordUnclassifiedResource(db,context,catalog.index,nowMs,{topic:session.topicId,objective});
+  }
   return { activityRunId: runId as CompleteActivityResponse['activityRunId'], state,
     feedback: outcome.feedback, remainingQuestionIds: Array.from(outcome.remainingQuestionIds) as CompleteActivityResponse['remainingQuestionIds'],
     ...(state === 'completed' && outcome.score ? { score: outcome.score } : {}), progressRevision: revision };

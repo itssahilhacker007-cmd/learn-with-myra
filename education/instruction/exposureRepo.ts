@@ -1,7 +1,8 @@
+import { requireAuthorizedLearner, type AuthorizedLearnerContext } from '../storage/identity';
 import { createHash } from 'node:crypto';
 import type { CurriculumIndex } from '../curriculum/index';
 import type { StudentDatabase } from '../storage/sqlite';
-import type { QuestionId, ObjectiveId, AssetId, ActivityId } from '../../shared/education/contracts.v1';
+import type { QuestionId, ObjectiveId, AssetId, ActivityId, TopicId } from '../../shared/education/contracts.v1';
 import type { Material } from './types';
 
 function ordered(value: unknown): unknown {
@@ -58,4 +59,15 @@ export function recordQuestionExposure(db: StudentDatabase, index: CurriculumInd
   objective: ObjectiveId, question: QuestionId, now: number) {
   const alignment = index.instruction()?.alignments.find(a => a.questionId===question && a.scope.objectiveId===objective);
   recordExposure(db,learner,objective,index.digest,alignment ? [alignment.exposureFamily] : 'unknown',now);
+}
+
+/** For backend-authorized resources without a reviewed solution disclosure.
+ * Use inside the resource transaction. No caller-provided aid or origin labels. */
+export function recordUnclassifiedResource(db: StudentDatabase, owner: AuthorizedLearnerContext,
+  index: CurriculumIndex, now: number, scope?: { topic: TopicId; objective: ObjectiveId }) {
+  const learner = requireAuthorizedLearner(db,owner);
+  if (scope && !index.objectivesFor(scope.topic).some(o => o.objectiveId === scope.objective)) {
+    throw Error('Invalid resource objective');
+  }
+  recordExposure(db,learner,scope?.objective ?? null,index.digest,'unknown',now);
 }

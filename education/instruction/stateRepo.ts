@@ -6,13 +6,14 @@ import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
 import { stillEligible } from './correction';
 import { resolveMaterial } from './relationships';
 import { materialSeal, pinnedQuestion, contentSeal } from './exposureRepo';
+import type { AidSource } from './provenance';
 import type { Material } from './types';
 import type { ObjectiveId, QuestionId, TeachingResponse } from '../../shared/education/contracts.v1';
 import { isTeachingResponse } from '../storage/learningService';
 
 export type Stage = 'guide'|'assist'|'explain'|'reinforce'|'detour'|'check'|'complete';
-export type Locator = { kind:'material'; id:Material['id']; seal:string; correctiveV1?:string } | {kind:'teaching';turnId:string}
-  | {kind:'issue';issueId:string} | {kind:'neutral'};
+export type Locator = { kind:'material'; id:Material['id']; seal:string; correctiveV1?:string; aidV1?:string[] } | {kind:'teaching';turnId:string}
+  | {kind:'issue';issueId:string;source?:AidSource} | {kind:'neutral'};
 export interface StoredInstruction {
   learner_id:string; session_id:string; target_objective:ObjectiveId; revision:number; step_id:string;
   current_request:string; stage:Stage; assistance_depth:number; detour_relation:string|null;

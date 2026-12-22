@@ -410,7 +410,8 @@ test('R2 export projects educational records while preserving exact public and p
   assert.ok(exported.progress.some(row=>row.objective_id===objective));
   assert.equal(exported.assessmentAttempts[0].issue_id,answer.questionIssueId);
   assert.equal(exported.activityCompletions[0].score_earned,1);
-  assert.equal(exported.checks[0].final_origin,'legacy_independence_unknown');
+  assert.equal(exported.checks[0].issue_id,answer.questionIssueId);
+  assert.doesNotMatch(json,/family_key|:exposure:|origin_at_issue|final_origin|aidV1|known_assisted/);
   assert.equal(exported.instruction[0].revision,4);
   assert.ok(exported.exposures.length>0);
   assert.deepEqual(await publicCall(),original);
@@ -601,4 +602,16 @@ test('V6 tagged locator without proof is withheld even with the correct material
   e.db.execTrusted(remove);
   assert.deepEqual(state(e).display,{kind:'notice',reason:'content_unavailable'});
   assert.deepEqual(run(e,r,action),state(e).display);
+}));
+
+test('P4 generated disclosure records only unknown and cannot become a direct hint',()=>fixture(async e=>{
+  run(e,request('start',0,null),{type:'material',material:'demo:instruction:worked',alternate:true});
+  const marker=()=>e.db.prepare("SELECT 1 FROM instruction_exposures WHERE learner_id=? AND objective_key=? AND family_key='unknown'")
+    .get(e.owner.learnerId,objective);
+  assert.equal(marker(),undefined);
+  await generate(e,next(e,'explain'),teacher);
+  assert.ok(marker());
+  assert.equal(e.db.prepare("SELECT json_extract(result_descriptor,'$.aidV1') aid FROM instruction_commands WHERE kind='explain'").get()?.aid,null);
+  run(e,next(e,'check'),{type:'issue',question:'demo:question:lamp-order'});
+  assert.equal(e.db.prepare('SELECT origin_at_issue FROM instruction_checks').get()?.origin_at_issue,'legacy_independence_unknown');
 }));

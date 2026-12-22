@@ -1,5 +1,5 @@
 import { writeTransaction } from '../storage/transaction';
-import { recordExposure } from '../instruction/exposureRepo';
+import { recordUnclassifiedResource } from '../instruction/exposureRepo';
 import { Router } from 'express';
 import { selectAsset } from '../assets/select';
 import { requireAuthorizedLearner } from '../storage/identity';
@@ -13,9 +13,10 @@ export function assetRoutes(services: EducationApiServices): Router {
     query(req, []);
     const input=selectAssetRequest(req.body);
     res.json(writeTransaction(services.db,()=>{
-      const learner=requireAuthorizedLearner(services.db,learnerFor(req));
+      const owner=learnerFor(req);
+      requireAuthorizedLearner(services.db,owner);
       const result=selectAsset(services.assets,input);
-      if (result.assetId) recordExposure(services.db,learner,null,services.index.digest,'unknown',services.clock());
+      if (result.assetId) recordUnclassifiedResource(services.db,owner,services.index,services.clock());
       return result;
     }));
   } catch (error) { next(error); } });
