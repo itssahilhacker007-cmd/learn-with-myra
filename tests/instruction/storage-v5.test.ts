@@ -22,7 +22,7 @@ import { authorizeSyntheticActivityOutcome } from '../../education/storage/activ
 import { syntheticActivityCatalog, ACTIVITY_REQUEST } from '../../fixtures/education/learning-services.synthetic';
 import { TurnRegistry } from '../../education/voice/turnRegistry';
 import { applyInstruction } from '../../education/instruction/checkRepo';
-import { failLease, reserveCommand, type Environment, type InstructionRequest } from '../../education/instruction/commandRepo';
+import { failLease, reserveCommand, revalidateLease, type Environment, type InstructionRequest } from '../../education/instruction/commandRepo';
 import { recoverInstruction } from '../../education/instruction/stateRepo';
 import { recordExposure } from '../../education/instruction/exposureRepo';
 import { withSyntheticLearningDatabase, SYNTHETIC_LEDGER as config } from '../../fixtures/education/learning-services.synthetic';
@@ -439,6 +439,9 @@ for(const change of ['other progress','same-state target revision','assessment s
       } else if(change==='same-state target revision') advanceProgress(e);
       else if(change==='assessment sequence'){
         // Isolate the evidence dependency from the epoch: normal issuance itself increments the epoch.
+        // V6 rejects this corruption. Simulate damaged storage only in this disposable fixture.
+        assert.throws(()=>e.db.prepare('UPDATE assessment_attempt_order SET sequence=sequence+10').run());
+        e.db.execTrusted('DROP TRIGGER evidence_order_update');
         const updated=e.db.prepare('UPDATE assessment_attempt_order SET sequence=sequence+10').run();
         assert.equal(updated.changes,1);
       } else if(change==='target exposure') writeTransaction(e.db,()=>recordExposure(e.db,e.owner.learnerId,objective,e.index.digest,['demo:exposure:procedure'],e.now));
@@ -534,4 +537,68 @@ test('R2 retry receipt bound is explicit and leaves all replay records intact',(
   assert.equal(exported.retryResults[0].created_at_ms,e.now);
   assert.equal(exported.retryResults[255].created_at_ms,e.now-255);
   assert.equal(e.db.prepare('SELECT count(*) AS n FROM idempotency_ledger').get()?.n,257);
+}));
+
+test('V6 correction needs a matching observation, allowed action and continued definition authority',()=>fixture((e,dir,key)=>{
+  const tagged={type:'material',material:'demo:instruction:alternative',alternate:true} as const;
+  assert.throws(()=>run(e,request('start',0,null),tagged),/Unauthorized correction/);
+  const svc=assessment(e);
+  const q=svc.issueOrRecover(e.owner,e.sessionId,objective,e.now,5000);
+  svc.submit(e.owner,e.sessionId,{questionId:q.questionId,questionIssueId:q.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}});
+  const start=request('start',0,null);
+  const first=run(e,start,tagged);
+  assert.equal(first.kind,'material');
+  assert.throws(()=>run(e,next(e,'help'),tagged),/Unauthorized correction/);
+  const changed=new CurriculumIndex(loadSyntheticPackage(raw,i=>{
+    const defs=structuredClone(syntheticAssessmentDefinitions(i));
+    defs[0].feedback.correct.en='Another fictional feedback.';
+    return {assessment:AssessmentCatalog.synthetic(i,defs)};
+  }));
+  const updated=reopen(e,dir,key,changed);
+  try {
+    assert.deepEqual(state(updated).display,{kind:'notice',reason:'content_unavailable'});
+    assert.deepEqual(run(updated,start,tagged),{kind:'notice',reason:'content_unavailable'});
+  } finally {updated.db.close();}
+  assert.deepEqual(state(e).display,first);
+  assert.equal(state(e).revision,1);
+}));
+
+test('V6 changed definition invalidates pending reclaim and finalization with unchanged protection epoch',()=>fixture(e=>{
+  const svc=assessment(e);
+  const q=svc.issueOrRecover(e.owner,e.sessionId,objective,e.now,5000);
+  svc.submit(e.owner,e.sessionId,{questionId:q.questionId,questionIssueId:q.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}});
+  begin(e);
+  const r=next(e,'doubt');
+  const reserve=(env:Environment)=>writeTransaction(env.db,()=>reserveCommand(env,config,r,{},true));
+  const pending=reserve(e);
+  assert.ok(pending.kind==='reserved');
+  const replacement=new CurriculumIndex(loadSyntheticPackage(raw,i=>{
+    const defs=structuredClone(syntheticAssessmentDefinitions(i));
+    defs[0].feedback.incorrect.en='Changed synthetic feedback.';
+    return {assessment:AssessmentCatalog.synthetic(i,defs)};
+  }));
+  assert.equal(replacement.digest,e.index.digest);
+  const changed={...e,index:replacement};
+  assert.throws(()=>writeTransaction(e.db,()=>revalidateLease(changed,config,pending.lease)),/dependencies changed/);
+  assert.throws(()=>reserve({...changed,now:e.now+config.leaseMs+1}),/dependencies changed/);
+  assert.equal(state(e).revision,1);
+}));
+
+test('V6 tagged locator without proof is withheld even with the correct material seal',()=>fixture(e=>{
+  const svc=assessment(e);
+  const q=svc.issueOrRecover(e.owner,e.sessionId,objective,e.now,5000);
+  svc.submit(e.owner,e.sessionId,{questionId:q.questionId,questionIssueId:q.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}});
+  const r=request('start',0,null);
+  const action={type:'material',material:'demo:instruction:alternative',alternate:true} as const;
+  assert.equal(run(e,r,action).kind,'material');
+  const remove="UPDATE instruction_commands SET result_descriptor=json_remove(result_descriptor,'$.correctiveV1')";
+  assert.throws(()=>e.db.execTrusted(remove));
+  // Model a legacy descriptor in this disposable database only.
+  e.db.execTrusted('DROP TRIGGER instruction_command_update');
+  e.db.execTrusted(remove);
+  assert.deepEqual(state(e).display,{kind:'notice',reason:'content_unavailable'});
+  assert.deepEqual(run(e,r,action),state(e).display);
 }));

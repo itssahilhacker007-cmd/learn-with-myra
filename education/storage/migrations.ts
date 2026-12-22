@@ -1,3 +1,4 @@
+import { MISCONCEPTION_SCHEMA_V6 } from './misconceptionSchema';
 import { INSTRUCTION_SCHEMA_V5 } from './instructionSchema';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -139,6 +140,7 @@ CREATE TRIGGER terminal_teaching_owner_update_target BEFORE UPDATE ON learners
       AND i.operation = 'teaching_message' AND i.state <> 'pending')
   BEGIN SELECT RAISE(ABORT, 'immutable teaching owner'); END;` },
   { version: 5, sql: INSTRUCTION_SCHEMA_V5 },
+  { version: 6, sql: MISCONCEPTION_SCHEMA_V6 },
 ];
 
 export class MigrationError extends Error {

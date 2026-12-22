@@ -10,11 +10,16 @@ import { getExactOwnedIssue, getOrIssueQuestionInTransaction, requireActiveCurri
 import type { StudentDatabase } from '../storage/sqlite';
 import { AssessmentCatalog } from './catalog';
 import { selectAdaptiveAction } from './adaptivePolicy';
+import { supportedMisconception } from './misconceptions';
 import { evaluateAnswer } from './evaluate';
 import { selectFeedback } from './feedback';
 import { deriveSyntheticMastery, SYNTHETIC_MASTERY_V2,
   type ScoredEvidence, type SyntheticMasteryConfig } from './masteryPolicy';
 import type { AssessmentDecision } from './types';
+
+// Only a fresh evaluator decision can attach evidence to the opaque outcome.
+const decisions = new WeakMap<object, Readonly<{ seal: string; mapping: string | null }>>();
+export function assessmentDecisionFor(outcome: object) { return decisions.get(outcome); }
 
 export type AssessmentServiceResult = { kind: 'graded'; response: SubmitAnswerResponse }
   | { kind: 'unscored'; status: 'uncertain' | 'invalid'; decision: AssessmentDecision };
@@ -77,7 +82,7 @@ export class AssessmentService {
           if (issue.objectiveId !== definition.objectiveId || issue.curriculumDigest !== this.catalog.index.digest
             || issue.assessmentRuleVersion !== definition.ruleVersion
             || issue.answerKind !== definition.protectedAnswer.kind) throw new Error('ASSESSMENT_ISSUE_MISMATCH');
-          verifyCheckDefinition(this.db,learnerId,sessionId,issue.issueId,this.catalog.index,definition);
+          const seal = verifyCheckDefinition(this.db,learnerId,sessionId,issue.issueId,this.catalog.index,definition);
           const scope = this.catalog.scope(definition, session.requestedLanguage);
           const evaluation = evaluateAnswer(definition, scope, request.answer);
           const history = this.history(learnerId, definition.objectiveId);
@@ -114,12 +119,22 @@ export class AssessmentService {
             : authorizeSyntheticProgressEvent(this.db, context, { sessionId, subjectId: definition.subjectId,
               objectiveId: definition.objectiveId, nextState: mastery.nextState,
               expectedRevision: current.revision, occurredAtMs: nowMs });
-          return authorizeSyntheticAssessmentOutcome(this.db, context,
+          const outcome = authorizeSyntheticAssessmentOutcome(this.db, context,
             this.catalog.questionCatalog(session.requestedLanguage), sessionId, request.questionId,
             request.answer, { correct: evaluation.kind === 'correct',
               feedbackCode: evaluation.kind === 'correct' ? 'synthetic-correct' : 'synthetic-incorrect',
               feedback: feedback.text, ...(feedback.hint ? { hintLevel: feedback.hint.level } : {}),
               ...(progressEvent ? { progressEvent } : {}) }, nowMs, request.questionIssueId);
+          if (seal !== null) {
+            const mapping = evaluation.kind === 'incorrect' ? evaluation.misconceptionId ?? null : null;
+            if (typeof seal !== 'string' || !/^[a-f0-9]{64}$/.test(seal)
+              || mapping !== (supportedMisconception(definition, request.answer)?.id ?? null)
+              || (mapping !== null && !/^[A-Za-z0-9._-]{1,64}$/.test(mapping))) {
+              throw Error('ASSESSMENT_ISSUE_MISMATCH');
+            }
+            decisions.set(outcome, Object.freeze({ seal, mapping }));
+          }
+          return outcome;
         });
       return { kind: 'graded', response };
     } catch (error) {
