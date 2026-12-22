@@ -1,0 +1,138 @@
+.cosmic-world {
+  container-type: inline-size;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  padding: clamp(.75rem, 3vw, 2.25rem);
+  border-radius: 1.75rem;
+  background:
+    radial-gradient(circle at 18px 25px, #ffffff90 1px, transparent 1.8px) 0 0 / 107px 149px,
+    radial-gradient(circle at 61px 13px, #baebff94 1px, transparent 2px) 0 0 / 163px 97px,
+    radial-gradient(ellipse at 75% 25%, #394787, transparent 55%),
+    radial-gradient(ellipse at 20% 80%, #13496b, transparent 60%), #0c1b40;
+  color: #faf8f2;
+  font: 1rem/1.55 system-ui, "Nirmala UI", Mangal, sans-serif;
+}
+
+/* Existing missions expect dark text on a light surface, including Solar guidance. */
+.cosmic-world > .mission-shell + .mission-shell { margin-block-start: 1rem; }
+.cosmic-world > .mission-shell > aside { background: #fff0c2; border-radius: 1rem; padding: 1rem; }
+.cosmic-world .cosmic-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+.cosmic-world .cosmic-header h1 {
+  margin: 0;
+  font-size: clamp(1.6rem, 5cqi, 3.25rem);
+  line-height: 1.3;
+}
+.cosmic-world .cosmic-header [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  border-radius: 1.5rem;
+  background: #081736;
+  padding: .25rem;
+}
+.cosmic-world :is(.cosmic-header, .cosmic-map) button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 1.5rem;
+  padding: .4rem 1rem;
+}
+.cosmic-world .cosmic-header button[aria-pressed="true"] {
+  color: #172b43;
+  background: #fff0c2;
+  font-weight: 750;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+.cosmic-world :is(.cosmic-map, .cosmic-header) button:focus-visible,
+.cosmic-world .cosmic-return:focus { outline: 3px solid #ffdc93; outline-offset: 4px; }
+.cosmic-world .cosmic-notice { margin: .75rem 0 1rem; color: #bdebe9; }
+.cosmic-world .cosmic-return { font-weight: 650; }
+.cosmic-world .cosmic-map h2 { margin: 0; font-size: clamp(1.1rem, 2.5cqi, 1.5rem); }
+.cosmic-world .cosmic-map ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  padding: 0;
+  margin: 1.5rem auto .5rem;
+  list-style: none;
+  max-inline-size: 74rem;
+  isolation: isolate;
+}
+.cosmic-world .cosmic-map li { position: relative; min-inline-size: 0; }
+.cosmic-world .cosmic-map li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 3rem;
+  left: 50%;
+  height: calc(100% + 1.75rem);
+  border-left: 2px dashed #9cd7ee99;
+}
+.cosmic-world .cosmic-map button {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  text-align: center;
+}
+.cosmic-world .cosmic-map svg {
+  margin: 0 auto .5rem;
+  max-width: 100%;
+  background: radial-gradient(ellipse, #599acc88, transparent 70%);
+  filter: drop-shadow(0 .3rem .4rem #09163c);
+}
+.cosmic-world .cosmic-caption {
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+  align-items: center;
+  background: #faf8f2;
+  color: #172b43;
+  padding: .875rem;
+  border-radius: 1.25rem;
+  box-shadow: 0 .32rem 0 #98bdce;
+}
+.cosmic-world .cosmic-caption strong { font-size: 1.15rem; }
+.cosmic-world .cosmic-caption b { margin-top: auto; color: #12665c; }
+.cosmic-world .cosmic-map button:is(:hover,:focus-visible) .cosmic-caption { background: #fff0c2; }
+@container (min-width: 36rem) {
+  .cosmic-world .cosmic-map ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cosmic-world .cosmic-map li:nth-child(n+8)::after { display: none; }
+  .cosmic-world .cosmic-map li:nth-child(odd):not(:last-child)::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 3rem;
+    left: 50%;
+    width: calc(100% + 1.75rem);
+    border-top: 2px dashed #9cd7ee99;
+  }
+}
+@container (min-width: 54rem) {
+  .cosmic-world .cosmic-map ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cosmic-world .cosmic-map li:nth-child(n+7)::after { display: none; }
+  .cosmic-world .cosmic-map li:nth-child(3n)::before { display: none; }
+  .cosmic-world .cosmic-map li:nth-child(even):not(:nth-child(3n))::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 3rem;
+    left: 50%;
+    width: calc(100% + 1.75rem);
+    border-top: 2px dashed #9cd7ee99;
+  }
+}
