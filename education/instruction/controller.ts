@@ -9,6 +9,7 @@ import { writeTransaction } from '../storage/transaction';
 import { applyInTransaction, type Action } from './checkRepo';
 import { lookupCommand, type Environment, type InstructionRequest, type NextStep } from './commandRepo';
 import { readObjectiveEvidence, type PlanningSignal } from './evidence';
+import { correction } from './correction';
 import { canExplain, doubtScope, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
 import { resolveMaterial, resolveRelations } from './relationships';
 import { currentInstruction } from './stateRepo';
@@ -53,7 +54,7 @@ function snapshot(e: Environment) {
   function explanation(objective: ObjectiveId, concept?: string | null, projected?: ProjectedStep) {
     const candidates = explanations.flatMap(purpose => materials.filter(m => m.scope.objectiveId === objective
       && m.purpose === purpose && (!concept || m.scope.conceptId === concept)));
-    return rotateExplanation(e, candidates, materials, projected);
+    return rotateExplanation(e, candidates, catalog?.materials ?? [], projected);
   }
   function canReturn(target: ObjectiveId, support: NonNullable<NextStep['support']>) {
     const edge = catalog?.relations.find(r => r.id === support.relation);
@@ -94,12 +95,13 @@ function snapshot(e: Environment) {
     const concept = support?.concept;
     const allowed: InstructionControl[] = [];
     if (select(objective, ['example','reinforcement','guide','diagnostic'], concept)) allowed.push('reply');
-    if (guidance(objective, concept)) allowed.push('continue');
+    const targeted = !support && correction(e, objective, undefined, projected);
+    if (targeted || guidance(objective, concept)) allowed.push('continue');
     const alternative = explanation(objective, concept, projected);
     // Preserve the existing generation path where no explanatory material is authored.
     const canGenerate = !support && !select(objective, explanations, concept);
     if (!support || alternative || select(objective, ['guide','diagnostic'], concept)) allowed.push('doubt');
-    if ((canGenerate || alternative) && canExplain(e, revision, projected)) allowed.push('explain');
+    if ((targeted || canGenerate || alternative) && canExplain(e, revision, projected)) allowed.push('explain');
     if (depth < 3 && (select(objective, [helpLevels[depth]], concept) || (!support && capacity.optional && detour(target)))) {
       allowed.push('help');
     }
@@ -115,8 +117,9 @@ function snapshot(e: Environment) {
     const slots = remaining + (reclaim ? 1 : 0);
     if ((budget.pending && !reclaim) || slots <= 0 || state?.stage === 'complete') return [];
     if (protection.activeIds.length) return [];
-    if (!state) return materials.some(m => (!session.objectiveId || m.scope.objectiveId === session.objectiveId)
-      && priorities.unknown.includes(m.purpose)) ? ['start'] : [];
+    if (!state) return (catalog?.materials.some(m => m.misconception && (!session.objectiveId || session.objectiveId === m.scope.objectiveId)
+      && m.scope.topicId === session.topicId && correction(e, m.scope.objectiveId)) || materials.some(m => (!session.objectiveId || m.scope.objectiveId === session.objectiveId)
+      && priorities.unknown.includes(m.purpose))) ? ['start'] : [];
     if (state.outstanding_issue) {
       const issue = db.prepare('SELECT state, expires_at_ms FROM question_issues WHERE learner_id=? AND session_id=? AND issue_id=?')
         .get(owner.learnerId, sessionId, state.outstanding_issue);
@@ -147,8 +150,19 @@ function snapshot(e: Environment) {
     if (state?.outstanding_issue && r.kind === 'continue') {
       const issue = db.prepare('SELECT state FROM question_issues WHERE learner_id=? AND session_id=? AND issue_id=?')
         .get(owner.learnerId, sessionId, state.outstanding_issue);
-      if (issue?.state === 'answered') return { type: 'consume',
-        material: state.revision === 127 ? undefined : guidance(target)?.id };
+      if (issue?.state === 'answered') {
+        if (state.revision === 127) return { type: 'consume' };
+        const result = db.prepare(`SELECT a.attempt_id,o.sequence FROM assessment_attempts a
+          JOIN assessment_attempt_order o USING(attempt_id) WHERE learner_id=? AND session_id=? AND issue_id=?`)
+          .get(owner.learnerId, sessionId, state.outstanding_issue);
+        if (!result) throw Error('Missing assessment outcome');
+        const exact = { issue: state.outstanding_issue, attempt: String(result.attempt_id), sequence: Number(result.sequence) };
+        return { type: 'consume', material: correction(e,target,exact)?.material.id ?? guidance(target)?.id };
+      }
+    }
+    if (!state?.support_objective && ['start','continue','explain'].includes(r.kind)) {
+      const selected = correction(e, target);
+      if (selected) return { type: 'material', material: selected.material.id, alternate: true };
     }
     let material;
     switch (r.kind) {

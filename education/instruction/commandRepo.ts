@@ -6,6 +6,7 @@ import type { AuthorizedLearnerContext } from '../storage/identity';
 import type { ObjectiveId, QuestionId } from '../../shared/education/contracts.v1';
 import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
 import { instructionalSession } from './scope';
+import { correctionPolicy } from './correction';
 import { readObjectiveEvidenceSnapshot } from './evidence';
 import { currentInstruction, recoverResult, uuidPattern, type Locator, type Stage } from './stateRepo';
 import { contentSeal, materialSeal, pinnedQuestion } from './exposureRepo';
@@ -36,7 +37,7 @@ function dependencies(e:Environment, request:InstructionRequest, learner:string,
   let selectedSeal: string | null = null;
   // Only the synchronous backend action selects an external definition.
   if (selection && typeof selection==='object' && 'type' in selection) {
-    if (selection.type==='material' && 'material' in selection) {
+    if ((selection.type==='material' || selection.type==='consume') && 'material' in selection && selection.material) {
       const material=index.instruction()?.materials.find(m=>m.id===selection.material);
       if (!material) throw Error('Material unavailable');
       objectives.add(material.scope.objectiveId);
@@ -51,7 +52,11 @@ function dependencies(e:Environment, request:InstructionRequest, learner:string,
       ((objective_key=? AND digest_key=?) OR objective_key='*') ORDER BY objective_key,family_key`).all(learner,objective,index.digest);
     return {snapshot,exposures};
   });
-  return contentSeal('dependencies',[learner,sessionId,index.packageId,index.contentVersion,index.digest,index.publicationId,
+  const rotation = db.prepare(`SELECT json_extract(result_descriptor,'$.id') AS id,
+    json_extract(result_descriptor,'$.seal') AS seal FROM instruction_commands
+    WHERE learner_id=? AND session_id=? AND state='completed' AND json_extract(result_descriptor,'$.kind')='material'
+    ORDER BY result_revision DESC LIMIT 3`).all(learner,sessionId);
+  return contentSeal('dependencies',[correctionPolicy,rotation,learner,sessionId,index.packageId,index.contentVersion,index.digest,index.publicationId,
     request.revision,request.step,scopes,selectedSeal,assessmentProtectionSnapshot(db,owner,now)]);
 }
 function checkStep(e:Environment,r:InstructionRequest) {

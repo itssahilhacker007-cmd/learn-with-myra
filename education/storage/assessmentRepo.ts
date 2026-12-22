@@ -1,3 +1,4 @@
+import { assessmentDecisionFor } from '../assessment/service';
 import { recordExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { QuestionId, QuestionIssueId, StudentAnswer, SubmitAnswerResponse } from '../../shared/education/contracts.v1';
@@ -6,7 +7,7 @@ import { requireAuthorizedLearner, type AuthorizedLearnerContext } from './ident
 import { canonicalPayload } from './idempotencyRepo';
 import { applySyntheticProgressEventInTransaction, getOwnedProgress,
   type SyntheticProgressEvent } from './progressRepo';
-import { getExactOwnedIssue, QuestionCatalog, QuestionError, requireActiveCurriculumSession,
+import { issuanceSeal, getExactOwnedIssue, QuestionCatalog, QuestionError, requireActiveCurriculumSession,
   validAnswerForQuestion } from './questionRepo';
 import type { StudentDatabase } from './sqlite';
 
@@ -103,6 +104,14 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
     || outcome.progressEvent.objectiveId !== issue.objectiveId)) {
     throw new AssessmentError('INVALID_OUTCOME');
   }
+  const pin = db.prepare(`SELECT coalesce(c.definition_digest,q.assessment_definition_seal) AS seal
+    FROM question_issues q LEFT JOIN instruction_checks c USING(learner_id,session_id,issue_id)
+    WHERE q.learner_id=? AND q.session_id=? AND q.issue_id=?`).get(learnerId,sessionId,issue.issueId);
+  const decision = assessmentDecisionFor(outcome);
+  if (!pin || (decision?.seal ?? null) !== pin.seal
+    || (decision && (decision.seal !== issuanceSeal(catalog, entry) || (outcome.correct && decision.mapping)))) {
+    throw new AssessmentError('INVALID_OUTCOME');
+  }
   let revision = getOwnedProgress(db, context, index.digest).revision;
   if (outcome.progressEvent) {
     revision = applySyntheticProgressEventInTransaction(db, context, index, outcome.progressEvent);
@@ -113,7 +122,15 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(attemptId, learnerId, sessionId,
     issue.issueId, answer.kind, outcome.correct ? 1 : 0, outcome.feedbackCode,
     entry.assessmentRuleVersion, nowMs, revision);
-  db.prepare('INSERT INTO assessment_attempt_order(attempt_id) VALUES (?)').run(attemptId);
+  const order = db.prepare('INSERT INTO assessment_attempt_order(attempt_id) VALUES (?)').run(attemptId);
+  if (order.changes !== 1 || !Number.isSafeInteger(order.lastInsertRowid)) throw new AssessmentError('INVALID_ASSESSMENT');
+  if (decision?.mapping) {
+    const link = db.prepare('INSERT INTO assessment_misconception_evidence(attempt_id,mapping_id) VALUES (?,?)')
+      .run(attemptId,decision.mapping);
+    if (link.changes !== 1 || !db.prepare(`SELECT 1 FROM assessment_misconception_evidence
+      JOIN assessment_attempt_order USING(attempt_id) WHERE attempt_id=? AND mapping_id=? AND sequence=?`)
+      .get(attemptId,decision.mapping,order.lastInsertRowid)) throw new AssessmentError('INVALID_ASSESSMENT');
+  }
   const transitioned = db.prepare("UPDATE question_issues SET state = 'answered' WHERE issue_id = ? AND learner_id = ? AND state = 'issued'")
     .run(issue.issueId, learnerId);
   if (transitioned.changes !== 1) throw new AssessmentError('INVALID_ASSESSMENT');

@@ -1,4 +1,5 @@
-import { recordQuestionExposure } from '../instruction/exposureRepo';
+import { issuanceDefinition } from '../assessment/catalog';
+import { contentSeal, recordQuestionExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { GetQuestionResponse, QuestionDelivery, QuestionId, QuestionIssueId, StudentAnswer, SubjectId,
   ObjectiveId } from '../../shared/education/contracts.v1';
@@ -91,6 +92,21 @@ export class QuestionCatalog {
   list(): BackendQuestion[] { return Array.from(this.#entries.values(), (entry) => structuredClone(entry)); }
 }
 
+export function issuanceSeal(catalog: QuestionCatalog, entry: BackendQuestion): string | null {
+  const id = entry.delivery.questionId;
+  const local = issuanceDefinition(catalog, id);
+  if (!local && entry.assessmentRuleVersion === 'synthetic-1') return null;
+  const admitted = catalog.index.instructionalCatalogs()?.assessment?.get(id);
+  const definition = local ?? admitted;
+  if (!definition || definition.ruleVersion !== entry.assessmentRuleVersion
+    || definition.subjectId !== entry.subjectId || definition.objectiveId !== entry.delivery.objectiveId
+    || !Object.values(definition.publicByLanguage).some(value =>
+      contentSeal('delivery', value) === contentSeal('delivery', entry.delivery))) throw new QuestionError('INVALID_QUESTION');
+  const seal = contentSeal('question', definition);
+  if (admitted && contentSeal('question', admitted) !== seal) throw new QuestionError('INCONSISTENT_ISSUES');
+  return seal;
+}
+
 export interface StoredIssue {
   issueId: string; learnerId: string; sessionId: string; questionId: QuestionId;
   objectiveId: QuestionDelivery['objectiveId']; answerKind: QuestionDelivery['answerKind'];
@@ -143,10 +159,10 @@ export function issueQuestion(db: StudentDatabase, context: AuthorizedLearnerCon
       .get(learnerId, sessionId);
     if (existing) throw new QuestionError('ISSUE_OUTSTANDING');
     db.prepare(`INSERT INTO question_issues(issue_id, learner_id, session_id, question_id, objective_id,
-      answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`).run(`issue:${randomUUID()}`, learnerId, sessionId,
+      answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms, assessment_definition_seal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?, ?)`).run(`issue:${randomUUID()}`, learnerId, sessionId,
       questionId, entry.delivery.objectiveId, entry.delivery.answerKind, catalog.index.digest,
-      entry.assessmentRuleVersion, nowMs, expiresAtMs);
+      entry.assessmentRuleVersion, nowMs, expiresAtMs, issuanceSeal(catalog, entry));
   });
   return structuredClone(entry.delivery);
 }
@@ -190,7 +206,9 @@ export function getOrIssueQuestionInTransaction(db:StudentDatabase,context:Autho
         }
         throw error;
       }
-      if (issue.curriculumDigest !== index.digest || issue.assessmentRuleVersion !== assessmentRuleVersion
+      if ((outstanding[0].assessment_definition_seal !== null
+        && outstanding[0].assessment_definition_seal !== issuanceSeal(catalog, entry))
+        || issue.curriculumDigest !== index.digest || issue.assessmentRuleVersion !== assessmentRuleVersion
         || entry.assessmentRuleVersion !== issue.assessmentRuleVersion
         || entry.delivery.objectiveId !== issue.objectiveId || entry.delivery.answerKind !== issue.answerKind
         || (session.objectiveId !== null && session.objectiveId !== issue.objectiveId)) {
@@ -220,10 +238,10 @@ export function getOrIssueQuestionInTransaction(db:StudentDatabase,context:Autho
     if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) throw new QuestionError('INVALID_QUESTION');
     const issueId = `issue:${randomUUID()}` as QuestionIssueId;
     db.prepare(`INSERT INTO question_issues(issue_id, learner_id, session_id, question_id, objective_id,
-      answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?)`).run(issueId, learnerId, sessionId,
+      answer_kind, curriculum_digest, assessment_rule_version, state, issued_at_ms, expires_at_ms, assessment_definition_seal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?, ?)`).run(issueId, learnerId, sessionId,
       selected.delivery.questionId, selected.delivery.objectiveId, selected.delivery.answerKind,
-      index.digest, selected.assessmentRuleVersion, nowMs, expiresAtMs);
+      index.digest, selected.assessmentRuleVersion, nowMs, expiresAtMs, issuanceSeal(catalog, selected));
     recordQuestionExposure(db,index,learnerId,selected.delivery.objectiveId,selected.delivery.questionId,nowMs);
     return { ...selected.delivery, questionIssueId: issueId };
 }

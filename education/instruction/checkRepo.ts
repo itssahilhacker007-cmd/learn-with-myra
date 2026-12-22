@@ -7,6 +7,8 @@ import type { LedgerConfig } from '../storage/idempotencyRepo';
 import type { QuestionId } from '../../shared/education/contracts.v1';
 import { contentSeal, materialSeal, pinnedQuestion, recordExposure } from './exposureRepo';
 import { reserveCommand, advance, type InstructionRequest, type Environment } from './commandRepo';
+import { canExplain } from './guidance';
+import { correction } from './correction';
 import { currentInstruction, recoverResult } from './stateRepo';
 import { resolveRelations, resolveMaterial } from './relationships';
 import type { Material, Relation } from './types';
@@ -14,10 +16,19 @@ import type { Material, Relation } from './types';
 export function verifyCheckDefinition(db:StudentDatabase,learner:string,session:string,issue:string,
   index:CurriculumIndex,definition:AssessmentDefinition) {
   if (!db.isTransaction) throw Error('Check validation needs authoritative transaction');
-  const check=db.prepare('SELECT definition_digest FROM instruction_checks WHERE learner_id=? AND session_id=? AND issue_id=?')
-    .get(learner,session,issue);
-  if (check && (check.definition_digest!==contentSeal('question',definition)
-    || check.definition_digest!==contentSeal('question',pinnedQuestion(index,definition.questionId)))) throw Error('Instruction assessment definition changed');
+  const row=db.prepare(`SELECT q.assessment_definition_seal,c.definition_digest FROM question_issues q
+    LEFT JOIN instruction_checks c USING(learner_id,session_id,issue_id)
+    WHERE q.learner_id=? AND q.session_id=? AND q.issue_id=?`).get(learner,session,issue);
+  if (!row) throw Error('Missing assessment issue');
+  const seal = contentSeal('question', definition);
+  const check = row.definition_digest;
+  const ordinary = row.assessment_definition_seal;
+  if ((ordinary !== null && ordinary !== seal) || (check !== null && check !== seal)
+    || ((check !== null || (ordinary !== null && index.instructionalCatalogs()?.assessment))
+      && seal !== contentSeal('question',pinnedQuestion(index,definition.questionId)))) {
+    throw Error('Instruction assessment definition changed');
+  }
+  return check ?? ordinary;
 }
 
 export type Action =
@@ -62,11 +73,16 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
       if ((r.kind==='return' && state?.stage!=='detour') || m.scope.objectiveId!==(support?.objective??r.objective)
         || (support?.concept && m.scope.conceptId!==support.concept)
         || !resolveMaterial(db,owner,index,sessionId,m.scope.objectiveId,m.id,now,action.alternate)) throw Error('Material out of scope');
+      const selected = m.misconception ? correction(e,r.objective) : undefined;
+      if (m.misconception && (support || state?.stage==='detour' || selected?.material.id!==m.id
+        || !['start','continue','explain'].includes(r.kind) || (r.kind==='explain' && !canExplain(e,r.revision)))) {
+        throw Error('Unauthorized correction');
+      }
       let depth = state?.assistance_depth ?? 0;
       if (action.relation || r.kind === 'return') depth = 0;
       else if (r.kind === 'help') depth = Math.min(3, depth + 1);
       advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,depth,
-        locator:{kind:'material',id:m.id,seal:materialSeal(index,m)}});
+        locator:{kind:'material',id:m.id,seal:materialSeal(index,m),correctiveV1:selected?.proof}});
       recordExposure(db,l.learner,m.scope.objectiveId,index.digest,m.exposure,now);
     } else if (action.type==='issue') {
       if (state?.stage==='detour') throw Error('Return before issuing an assessment');
@@ -101,8 +117,11 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
         if (!material || !resolveMaterial(db, owner, index, sessionId, r.objective, material.id, now, true)) {
           throw Error('Material unavailable');
         }
+        const selected = material.misconception ? correction(e,r.objective,{issue:state!.outstanding_issue!,
+          attempt:String(row.attempt_id),sequence:Number(row.sequence)}) : undefined;
+        if (material.misconception && selected?.material.id!==material.id) throw Error('Unauthorized correction');
         advance(e,l,{stage:'reinforce',sequence:Number(row.sequence),
-          locator:{kind:'material',id:material.id,seal:materialSeal(index,material)}});
+          locator:{kind:'material',id:material.id,seal:materialSeal(index,material),correctiveV1:selected?.proof}});
         recordExposure(db,l.learner,r.objective,index.digest,material.exposure,now);
       } else advance(e,l,{stage:r.revision===127?'complete':'reinforce',sequence:Number(row.sequence),locator:{kind:'neutral'}});
     } else advance(e,l,{stage:'complete',locator:{kind:'neutral'}});

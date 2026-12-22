@@ -3,6 +3,7 @@ import type { CurriculumIndex } from '../curriculum/index';
 import type { AuthorizedLearnerContext } from '../storage/identity';
 import { requireActiveCurriculumSession } from '../storage/questionRepo';
 import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
+import { stillEligible } from './correction';
 import { resolveMaterial } from './relationships';
 import { materialSeal, pinnedQuestion, contentSeal } from './exposureRepo';
 import type { Material } from './types';
@@ -10,7 +11,7 @@ import type { ObjectiveId, QuestionId, TeachingResponse } from '../../shared/edu
 import { isTeachingResponse } from '../storage/learningService';
 
 export type Stage = 'guide'|'assist'|'explain'|'reinforce'|'detour'|'check'|'complete';
-export type Locator = { kind:'material'; id:Material['id']; seal:string } | {kind:'teaching';turnId:string}
+export type Locator = { kind:'material'; id:Material['id']; seal:string; correctiveV1?:string } | {kind:'teaching';turnId:string}
   | {kind:'issue';issueId:string} | {kind:'neutral'};
 export interface StoredInstruction {
   learner_id:string; session_id:string; target_objective:ObjectiveId; revision:number; step_id:string;
@@ -70,7 +71,9 @@ export function recoverResult(db:StudentDatabase, owner:AuthorizedLearnerContext
   if (row.delivery_class!=='unrestricted' || row.delivery_epoch!==protection.epoch || protection.activeIds.length) return notice('protected_hold');
   if (locator.kind==='material') {
     const m=index.instruction()?.materials.find(x=>x.id===locator.id);
-    if (!m) return notice('content_unavailable');
+    if (!m || (m.misconception && !stillEligible({db,owner,index,sessionId,now},m,locator.correctiveV1))) {
+      return notice('content_unavailable');
+    }
     try { if (materialSeal(index,m)!==locator.seal) return notice('content_unavailable'); }
     catch { return notice('content_unavailable'); }
     return {kind:'material' as const, material:resolveMaterial(db,owner,index,sessionId,m.scope.objectiveId,m.id,now,true)};

@@ -251,7 +251,7 @@ test('concurrent same-revision contenders serialize exactly once', async t => {
 
 test('v1–v5 migration identities and v5 SQL-only digest', () => {
   const hash = (s: string) => createHash('sha256').update(s).digest('hex');
-  assert.deepEqual(STORAGE_MIGRATIONS.map(m => hash(m.version+'\n'+m.sql)), [
+  assert.deepEqual(STORAGE_MIGRATIONS.slice(0,5).map(m => hash(m.version+'\n'+m.sql)), [
     '0b57114660c4ea5566902476ac047dce30aa687494c5bb3c319310e14a5c5ff6',
     '6010a2f44033b06832eb950a067cfc7cd5d1f166e2533a2ac0c8ab7ec36ec713',
     'ba5570e5cccafeeba0e32404622d33b3ed60330764b6e9c60230d363eea551f3',
@@ -304,7 +304,7 @@ test('exact issue, read-only recorded notice, single consumption, uncertain retr
   assert.equal((await f.send(expired,{kind:'continue'})).revision,text.revision+1);
 });
 
-test('four planning signals and two learners use distinct compatible scored history', async t => {
+test('correction precedes difficulty and mixed guidance without crossing learner boundaries', async t => {
   const f = await setup(t);
   async function score(correct: boolean) {
     const q = await f.ok(await f.get(f.id+'/questions'));
@@ -319,9 +319,9 @@ test('four planning signals and two learners use distinct compatible scored hist
   assert.equal(await purpose(),'guide');
   await score(false);
   await score(false);
-  assert.equal(await purpose(),'example');
+  assert.equal(await purpose(),'alternative_explanation');
   await score(true);
-  assert.equal(await purpose(),'diagnostic');
+  assert.equal(await purpose(),'alternative_explanation');
   await f.restart('second');
   const id = await f.session();
   const q = await f.ok(await f.get(id+'/questions'));
@@ -797,4 +797,84 @@ test('R1 real engine accepts Marathi and mixed follow-ups with matching lesson e
     assert.equal(result.progressRevision,0);
   }
   assert.equal(calls,2);
+});
+
+test('V6 01,07,15: exact check correction survives restart, safe replay and learner-wide withholding',async t=>{
+  const f=await setup(t);
+  const issued=await f.send(await f.begin(),{kind:'check'});
+  assert.ok(issued.display.kind==='assessment');
+  const {questionId,questionIssueId}=issued.display.question;
+  assert.equal(questionId,'demo:question:lamp-a');
+  const answer={questionId,questionIssueId,clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}};
+  const response=await f.post(f.id+'/answers',answer);
+  await f.restart();
+  const original=await f.ok(response);
+  assert.deepEqual(await f.ok(await f.post(f.id+'/answers',answer)),original);
+  const request=body(await f.read(),{kind:'continue'});
+  const post=async()=>f.ok(await f.post(f.route,request));
+  const first=await post();
+  assert.equal(first.display.purpose,'alternative_explanation');
+  assert.doesNotMatch(JSON.stringify([first,original]),/mapping|confusion|correctiveV1|definition_digest|attempt:|marked-side/);
+  const stored=()=>f.db.prepare('SELECT result_descriptor FROM instruction_commands WHERE request_id=?').get(request.clientRequestId)!;
+  const receipt=stored();
+  assert.match(String(receipt.result_descriptor),/correctiveV1/);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM assessment_misconception_evidence').get()?.n,1);
+  await f.restart();
+  assert.deepEqual(await f.read(),first);
+  assert.deepEqual(await post(),first);
+  const other=await f.session();
+  const q=await f.ok(await f.get(other+'/questions'));
+  assert.equal((await f.read()).display.kind,'notice');
+  await f.ok(await f.post(other+'/answers',{questionId:q.questionId,questionIssueId:q.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'marked-side'}}));
+  assert.equal((await post()).display.kind,'notice');
+  assert.deepEqual(stored(),receipt);
+  assert.equal(f.calls(),0);
+});
+
+test('V6 corrective fallback, rotation and reconciliation never substitute a different attempt',async t=>{
+  const f=await setup(t);
+  const q=await f.ok(await f.get(f.id+'/questions'));
+  await f.ok(await f.post(f.id+'/answers',{questionId:q.questionId,questionIssueId:q.questionIssueId,
+    clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}}));
+  const id=await f.session('mr');
+  const initial=await f.send(await f.read(id),start());
+  assert.ok(initial.display.kind==='material');
+  assert.deepEqual([initial.display.purpose,initial.display.requestedLanguage,initial.display.actualLanguage,initial.display.fallback],
+    ['alternative_explanation','mr','en',true]);
+  const next=await f.send(initial,{kind:'continue'});
+  assert.ok(next.display.kind==='material' && next.display.text!==initial.display.text);
+  const issued=await f.send(next,{kind:'check'});
+  assert.ok(issued.display.kind==='assessment');
+  const {questionId,questionIssueId}=issued.display.question;
+  assert.notEqual(questionId,q.questionId);
+  const answer=issued.display.question.answerKind==='text'?{kind:'text',text:'far side'}:
+    {kind:'arrangement',itemIds:['name','look']};
+  await f.ok(await f.post(id+'/answers',{questionId,questionIssueId,answer,clientRequestId:randomUUID()}));
+  const reconciled=await f.send(await f.read(id),{kind:'continue'});
+  assert.ok(reconciled.display.kind==='material' && reconciled.display.purpose!=='alternative_explanation');
+});
+
+test('V6 05,14: unmapped teaching material falls back, uncertainty keeps conclusive observations unchanged',async t=>{
+  const f=await setup(t);
+  const score=async(correct:boolean)=>{
+    const q=await f.ok(await f.get(f.id+'/questions'));
+    await f.ok(await f.post(f.id+'/answers',{questionId:q.questionId,questionIssueId:q.questionIssueId,
+      clientRequestId:randomUUID(),answer:{kind:'choice',optionId:correct?'marked-side':'far-side'}}));
+  };
+  await score(true);
+  await score(false);
+  const mixed=await f.begin();
+  assert.ok(mixed.display.kind==='material' && mixed.display.purpose==='diagnostic');
+  const issued=await f.send(mixed,{kind:'check'});
+  assert.ok(issued.display.kind==='assessment');
+  const {questionId,questionIssueId,answerKind}=issued.display.question;
+  assert.equal(answerKind,'text');
+  const history=()=>f.db.prepare('SELECT * FROM assessment_misconception_evidence JOIN assessment_attempt_order USING(attempt_id)').all();
+  const before=history();
+  assert.equal(before.length,1);
+  await f.ok(await f.post(f.id+'/answers',{questionId,questionIssueId,clientRequestId:randomUUID(),
+    answer:{kind:'text',text:'fictional unrelated wording'}}),422);
+  assert.deepEqual(history(),before);
+  assert.deepEqual(await f.read(),issued);
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -23,6 +24,13 @@ const worker = `
 import { openStudentDatabase } from './education/storage/sqlite.ts';
 import { SyntheticIdentityResolver } from './education/storage/identity.ts';
 import { getOrIssueQuestion, QuestionCatalog } from './education/storage/questionRepo.ts';
+import { AssessmentService } from './education/assessment/service.ts';
+import { LearningService } from './education/storage/learningService.ts';
+import { SYNTHETIC_LEDGER } from './fixtures/education/learning-services.synthetic.ts';
+import { AssessmentCatalog } from './education/assessment/catalog.ts';
+import { CurriculumIndex } from './education/curriculum/index.ts';
+import { loadSyntheticPackage } from './education/curriculum/ingest.ts';
+import { syntheticAssessmentDefinitions } from './fixtures/education/assessment.synthetic.ts';
 import { syntheticApiCatalog } from './fixtures/education/api.synthetic.ts';
 const db = openStudentDatabase({ studentDataDir: process.env.MYRA_TEST_DATA_DIR, busyTimeoutMs: 5000 });
 const context = new SyntheticIdentityResolver(db, { bindingKey: process.env.MYRA_TEST_BINDING,
@@ -31,12 +39,29 @@ process.stdout.write('READY\\n');
 process.stdin.once('data', () => {
   try {
     const catalog = syntheticApiCatalog();
-    const base = catalog.assessment.questionCatalog('en');
-    const turning = { subjectId: 'demo:subject:science', assessmentRuleVersion: 'synthetic-assessment-2',
-      delivery: { questionId: 'demo:question:turning-process', objectiveId: 'demo:objective:describe-turning',
-        prompt: 'Which fictional model side turns toward the lamp?', answerKind: 'choice',
-        options: [{ optionId: 'side-a', label: 'Side A' }, { optionId: 'side-b', label: 'Side B' }] } };
-    const questions = new QuestionCatalog(catalog.index, [...base.list(), turning]);
+    if (process.env.MYRA_TEST_ANSWER) {
+      const svc = new AssessmentService(db,new LearningService(db,SYNTHETIC_LEDGER,()=>1000000),catalog.assessment);
+      const result = svc.submit(context,process.env.MYRA_TEST_SESSION,JSON.parse(process.env.MYRA_TEST_ANSWER));
+      process.stdout.write(JSON.stringify({kind:'result',result})+'\\n');
+      return;
+    }
+    const index = new CurriculumIndex(loadSyntheticPackage(JSON.stringify(catalog.curriculum), i => {
+      const defs = syntheticAssessmentDefinitions(i);
+      const turning = structuredClone(defs[0]);
+      turning.questionId = 'demo:question:turning-process';
+      turning.objectiveId = 'demo:objective:describe-turning';
+      delete turning.misconceptions;
+      for (const projection of Object.values(turning.publicByLanguage)) {
+        projection.questionId = turning.questionId;
+        projection.objectiveId = turning.objectiveId;
+      }
+      return {assessment: AssessmentCatalog.synthetic(i, [...defs,turning])};
+    }));
+    const authority = index.instructionalCatalogs().assessment;
+    const questions = new QuestionCatalog(index, ['demo:question:lamp-a','demo:question:turning-process'].map(id=>{
+      const def=authority.get(id);
+      return {subjectId:def.subjectId,assessmentRuleVersion:def.ruleVersion,delivery:def.publicByLanguage.en};
+    }));
     const result = getOrIssueQuestion(db, context, questions,
       process.env.MYRA_TEST_SESSION, process.env.MYRA_TEST_OBJECTIVE || undefined,
       'synthetic-assessment-2', 1000000, 900000);
@@ -48,12 +73,12 @@ process.stdin.once('data', () => {
 });`;
 
 interface WorkerResult { kind: 'result' | 'error'; issueId?: string; questionId?: string; code?: string }
-function startWorker(sessionId: string, objectiveId?: string) {
+function startWorker(sessionId: string, objectiveId?: string, answer = '') {
   const child: ChildProcessWithoutNullStreams = spawn(process.execPath,
     ['--import', 'tsx', '--input-type=module', '-e', worker], {
       cwd: process.cwd(), env: { ...process.env, MYRA_TEST_DATA_DIR: dataDir,
         MYRA_TEST_BINDING: bindingKey, MYRA_TEST_SECRET: identitySecret,
-        MYRA_TEST_SESSION: sessionId, MYRA_TEST_OBJECTIVE: objectiveId ?? '' },
+        MYRA_TEST_SESSION: sessionId, MYRA_TEST_ANSWER: answer, MYRA_TEST_OBJECTIVE: objectiveId ?? '' },
     });
   const lines = createInterface({ input: child.stdout });
   let readyResolve!: () => void;
@@ -133,4 +158,28 @@ test('separate processes with different authorized objectives cannot create two 
   assert.equal([a, b].find((item) => item.kind === 'error')?.code, 'ISSUE_OBJECTIVE_CONFLICT');
   assert.equal(db.prepare("SELECT count(*) AS n FROM question_issues WHERE session_id = ? AND state = 'issued'")
     .get(sessionId)?.n, 1);
+});
+
+for (const same of [true,false]) test('V6 concurrent mapped answers, identical key = '+same, async () => {
+  const id = await createSession();
+  const response = await fetch(origin+'/api/education/v1/sessions/'+id+'/questions',
+    {headers:{'x-myra-student-launch':capability}});
+  assert.equal(response.status,200);
+  const {questionId,questionIssueId}=await response.json();
+  const request={questionId,questionIssueId,clientRequestId:randomUUID(),answer:{kind:'choice',optionId:'far-side'}};
+  const left=startWorker(id,undefined,JSON.stringify(request));
+  const right=startWorker(id,undefined,JSON.stringify({...request,clientRequestId:same?request.clientRequestId:randomUUID()}));
+  await Promise.all([left.ready,right.ready]);
+  db.execTrusted('BEGIN IMMEDIATE');
+  try {
+    left.child.stdin.end('go');
+    right.child.stdin.end('go');
+    await new Promise(resolve=>setTimeout(resolve,150));
+  } finally {db.execTrusted('COMMIT');}
+  const outcomes=await Promise.all([left.result,right.result]);
+  assert.equal(outcomes.filter(o=>o.kind==='result').length,same?2:1,JSON.stringify(outcomes));
+  if(same) assert.deepEqual(outcomes[0],outcomes[1]);
+  else assert.equal(outcomes.find(o=>o.kind==='error')?.code,'ISSUE_NOT_FOUND');
+  assert.equal(db.prepare(`SELECT count(*) n FROM assessment_attempts JOIN assessment_attempt_order USING(attempt_id)
+    JOIN assessment_misconception_evidence USING(attempt_id) WHERE issue_id=?`).get(questionIssueId)?.n,1);
 });

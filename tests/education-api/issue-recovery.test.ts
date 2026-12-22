@@ -144,8 +144,14 @@ test('inconsistent stored citation to an assessment definition fails closed', as
   const route = `/api/education/v1/sessions/${id}/questions`;
   const first = await fetch(`${origin}${route}`, { headers: auth });
   const question = await first.json();
+  assert.throws(() => db.prepare("UPDATE question_issues SET assessment_rule_version='bad' WHERE issue_id=?")
+    .run(question.questionIssueId));
+  // Simulate a pre-existing damaged row on this disposable database, then restore the guard.
+  const guard = db.prepare("SELECT sql FROM sqlite_schema WHERE name='evidence_issue_update'").get()!;
+  db.execTrusted('DROP TRIGGER evidence_issue_update');
   db.prepare('UPDATE question_issues SET assessment_rule_version = ? WHERE issue_id = ?')
     .run('incompatible-rule', question.questionIssueId);
+  db.execTrusted(String(guard.sql));
   const recovered = await fetch(`${origin}${route}`, { headers: auth });
   assert.equal(recovered.status, 503);
   assert.equal(db.prepare('SELECT count(*) AS n FROM question_issues WHERE session_id = ?').get(id)?.n, 1);

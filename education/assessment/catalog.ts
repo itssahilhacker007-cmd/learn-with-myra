@@ -177,9 +177,17 @@ export class AssessmentCatalog {
     return structuredClone(definition.publicByLanguage[selected]!);
   }
   questionCatalog(requestedLanguage: Language): QuestionCatalog {
-    return new QuestionCatalog(this.index, Array.from(this.#entries.values(), (definition) => ({
+    const catalog = new QuestionCatalog(this.index, Array.from(this.#entries.values(), (definition) => ({
       subjectId: definition.subjectId, assessmentRuleVersion: definition.ruleVersion,
       delivery: this.publicQuestion(definition.questionId, requestedLanguage),
     })));
+    sources.set(catalog, AssessmentCatalog.prototype.get.bind(this));
+    return catalog;
   }
+}
+
+// Only catalogs built from validated private definitions carry issuer authority.
+const sources = new WeakMap<QuestionCatalog, AssessmentCatalog['get']>();
+export function issuanceDefinition(catalog: QuestionCatalog, id: QuestionId) {
+  return sources.get(catalog)?.(id);
 }
