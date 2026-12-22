@@ -1,4 +1,5 @@
 import { assessmentDecisionFor } from '../assessment/service';
+import { verifyAssistedCommit } from '../instruction/provenance';
 import { recordExposure } from '../instruction/exposureRepo';
 import { randomUUID } from 'node:crypto';
 import type { QuestionId, QuestionIssueId, StudentAnswer, SubmitAnswerResponse } from '../../shared/education/contracts.v1';
@@ -124,6 +125,7 @@ export function recordAssessmentInTransaction(db: StudentDatabase, context: Auth
     entry.assessmentRuleVersion, nowMs, revision);
   const order = db.prepare('INSERT INTO assessment_attempt_order(attempt_id) VALUES (?)').run(attemptId);
   if (order.changes !== 1 || !Number.isSafeInteger(order.lastInsertRowid)) throw new AssessmentError('INVALID_ASSESSMENT');
+  verifyAssistedCommit(db,index,learnerId,sessionId,issue.issueId,questionId,Number(order.lastInsertRowid));
   if (decision?.mapping) {
     const link = db.prepare('INSERT INTO assessment_misconception_evidence(attempt_id,mapping_id) VALUES (?,?)')
       .run(attemptId,decision.mapping);

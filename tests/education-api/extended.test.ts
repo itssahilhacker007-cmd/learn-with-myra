@@ -89,6 +89,7 @@ test('asset endpoint returns only selected metadata and enforces launch and vali
   const body = { topicId: 'demo:topic:event-cards-order', requestedLanguage: 'mr', purpose: 'review' };
   const result = await post(route, body);
   assert.equal(result.status, 200);
+  assert.ok(db.prepare("SELECT 1 FROM instruction_exposures WHERE objective_key='*' AND family_key='unknown'").get());
   assert.deepEqual(await result.json(), { assetId: 'demo:asset:cards-image', selectedLanguage: 'en',
     languageFallback: true, reason: 'fallback' });
   assert.equal((await fetch(`${origin}${route}`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -120,6 +121,8 @@ test('repeated activity start recovers one active run without changing lifecycle
   assert.equal(first.status, 200);
   const run = await first.json();
   assert.equal(run.questions.length, 3);
+  assert.ok(db.prepare("SELECT 1 FROM instruction_exposures WHERE objective_key='demo:objective:describe-light' AND family_key='demo:exposure:facing'").get());
+  assert.equal(db.prepare('SELECT count(*) n FROM assessment_attempts WHERE session_id=?').get(id)?.n,0);
   assert.equal(JSON.stringify(run).includes('protectedAnswer'), false);
   assert.equal(JSON.stringify(run).includes('v1:'), false);
   const initial = db.prepare('SELECT started_at_ms, updated_at_ms FROM activity_runs WHERE run_id = ?').get(run.activityRunId);

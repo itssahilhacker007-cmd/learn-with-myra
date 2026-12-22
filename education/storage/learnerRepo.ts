@@ -98,8 +98,8 @@ export function exportAuthorizedLearner(db: StudentDatabase, context: Authorized
     activityCompletions: db.prepare('SELECT run_id, completed_at_ms, activity_rule_version, score_earned, score_possible, progress_revision FROM activity_completions WHERE learner_id = ? ORDER BY completed_at_ms, run_id')
       .all(profile.learnerId),
     instruction: db.prepare('SELECT session_id,target_objective,stage,revision FROM instruction_sessions WHERE learner_id=? ORDER BY session_id').all(profile.learnerId),
-    exposures: db.prepare('SELECT objective_key,digest_key,family_key FROM instruction_exposures WHERE learner_id=? ORDER BY objective_key,digest_key,family_key').all(profile.learnerId),
-    checks: db.prepare('SELECT session_id,issue_id,final_origin FROM instruction_checks WHERE learner_id=? ORDER BY session_id,issue_id').all(profile.learnerId),
+    exposures: db.prepare('SELECT DISTINCT objective_key,digest_key FROM instruction_exposures WHERE learner_id=? ORDER BY objective_key,digest_key').all(profile.learnerId),
+    checks: db.prepare('SELECT session_id,issue_id FROM instruction_checks WHERE learner_id=? ORDER BY session_id,issue_id').all(profile.learnerId),
     retryResults: receipts.slice(0, receiptLimit),
     retryResultsTruncated: receipts.length > receiptLimit,
   };

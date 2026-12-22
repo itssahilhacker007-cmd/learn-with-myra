@@ -7,6 +7,7 @@ import type { LedgerConfig } from '../storage/idempotencyRepo';
 import type { QuestionId } from '../../shared/education/contracts.v1';
 import { contentSeal, materialSeal, pinnedQuestion, recordExposure } from './exposureRepo';
 import { reserveCommand, advance, type InstructionRequest, type Environment } from './commandRepo';
+import { aidPins, beforeCheck } from './provenance';
 import { canExplain } from './guidance';
 import { correction } from './correction';
 import { currentInstruction, recoverResult } from './stateRepo';
@@ -82,7 +83,7 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
       if (action.relation || r.kind === 'return') depth = 0;
       else if (r.kind === 'help') depth = Math.min(3, depth + 1);
       advance(e,l,{stage:support?'detour':r.kind==='help'?'assist':'guide',support,depth,
-        locator:{kind:'material',id:m.id,seal:materialSeal(index,m),correctiveV1:selected?.proof}});
+        locator:{kind:'material',id:m.id,seal:materialSeal(index,m),aidV1:aidPins(index,m),correctiveV1:selected?.proof}});
       recordExposure(db,l.learner,m.scope.objectiveId,index.digest,m.exposure,now);
     } else if (action.type==='issue') {
       if (state?.stage==='detour') throw Error('Return before issuing an assessment');
@@ -94,10 +95,11 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
       const delivery=def.publicByLanguage[preferred]??def.publicByLanguage[preferred==='mr'?'en':'mr'];
       if (!delivery) throw Error('Unavailable question language');
       const catalog=new QuestionCatalog(index,[{delivery,assessmentRuleVersion:def.ruleVersion,subjectId:def.subjectId}]);
+      const provenance=beforeCheck(e,alignment);
       const issued=getOrIssueQuestionInTransaction(db,owner,catalog,sessionId,r.objective,def.ruleVersion,now,900000);
       db.prepare(`INSERT INTO instruction_checks(learner_id,session_id,issue_id,issued_request,definition_digest,origin_at_issue,issued_ms)
-        VALUES(?,?,?,?,?,'legacy_independence_unknown',?)`).run(l.learner,sessionId,issued.questionIssueId,l.request.requestId,contentSeal('question',def),now);
-      advance(e,l,{stage:'check',issue:issued.questionIssueId,locator:{kind:'issue',issueId:issued.questionIssueId}});
+        VALUES(?,?,?,?,?,?,?)`).run(l.learner,sessionId,issued.questionIssueId,l.request.requestId,contentSeal('question',def),provenance.origin,now);
+      advance(e,l,{stage:'check',issue:issued.questionIssueId,locator:{kind:'issue',issueId:issued.questionIssueId,source:provenance.source}});
     } else if (action.type==='consume') {
       const row=db.prepare(`SELECT a.attempt_id,o.sequence,q.question_id,q.assessment_rule_version,c.definition_digest
         FROM instruction_checks c JOIN question_issues q USING(learner_id,session_id,issue_id)
@@ -108,7 +110,8 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
       if (!row) throw Error('No committed assessment to consume');
       const def=pinnedQuestion(index,row.question_id as QuestionId);
       if (def.ruleVersion!==row.assessment_rule_version || contentSeal('question',def)!==row.definition_digest) throw Error('Changed assessment definition');
-      const change=db.prepare(`UPDATE instruction_checks SET consumed_request=?,attempt_id=?,attempt_sequence=?,final_origin='legacy_independence_unknown'
+      const change=db.prepare(`UPDATE instruction_checks SET consumed_request=?,attempt_id=?,attempt_sequence=?,final_origin=
+        CASE WHEN origin_at_issue='known_assisted' THEN 'known_assisted' ELSE 'legacy_independence_unknown' END
         WHERE learner_id=? AND session_id=? AND issue_id=? AND consumed_request IS NULL`)
         .run(l.request.requestId,row.attempt_id,row.sequence,l.learner,sessionId,state!.outstanding_issue);
       if(change.changes!==1) throw Error('Assessment already consumed');
@@ -121,7 +124,7 @@ export function applyInTransaction(e:Environment,config:LedgerConfig,r:Instructi
           attempt:String(row.attempt_id),sequence:Number(row.sequence)}) : undefined;
         if (material.misconception && selected?.material.id!==material.id) throw Error('Unauthorized correction');
         advance(e,l,{stage:'reinforce',sequence:Number(row.sequence),
-          locator:{kind:'material',id:material.id,seal:materialSeal(index,material),correctiveV1:selected?.proof}});
+          locator:{kind:'material',id:material.id,seal:materialSeal(index,material),aidV1:aidPins(index,material),correctiveV1:selected?.proof}});
         recordExposure(db,l.learner,r.objective,index.digest,material.exposure,now);
       } else advance(e,l,{stage:r.revision===127?'complete':'reinforce',sequence:Number(row.sequence),locator:{kind:'neutral'}});
     } else advance(e,l,{stage:'complete',locator:{kind:'neutral'}});

@@ -52,30 +52,39 @@ export function readObjectiveEvidenceSnapshot(db: StudentDatabase, owner: Author
         SELECT *, row_number() OVER (PARTITION BY question_id ORDER BY sequence DESC) AS position
         FROM compatible WHERE sequence BETWEEN 1 AND 9007199254740991),
       recent AS (SELECT * FROM ranked WHERE position=1 ORDER BY sequence DESC LIMIT 5)
-      SELECT r.*,m.mapping_id,c.definition_digest FROM recent r
+      SELECT r.*,m.mapping_id,c.definition_digest,c.origin_at_issue,c.final_origin,
+        c.attempt_id AS consumed_attempt,c.attempt_sequence AS consumed_sequence FROM recent r
       LEFT JOIN assessment_misconception_evidence m USING(attempt_id)
       LEFT JOIN instruction_checks c USING(learner_id,session_id,issue_id)
       ORDER BY r.sequence DESC`)
       .all(...binding,session.topicId,session.chapterId,ruleVersion,ruleVersion);
     // Enrich only after the window is closed. Never replace an ineligible row with an older error.
+    const outcomes: ObjectiveEvidence['outcomes'] = [];
     const vector = rows.map(row => {
       const question = row.question_id as QuestionId;
       let definition;
       try { definition = pinnedQuestion(index, question); } catch { /* unavailable authority */ }
       const current = definition ? contentSeal('question', definition) : null;
       const seal = row.definition_digest ?? row.assessment_definition_seal;
-      const eligible = !!definition && row.unordered === 0 && row.correct === 0
+      const compatible = !!definition && row.unordered === 0
         && seal === current && (row.assessment_definition_seal === null || row.assessment_definition_seal === current)
         && (!row.restriction || row.restriction === objectiveId) && definition.objectiveId === objectiveId
         && definition.topicId === session.topicId && definition.chapterId === session.chapterId
         && definition.ruleVersion === ruleVersion && definition.protectedAnswer.kind === row.answer_kind
-        && row.answer_kind === row.submitted_kind && !!definition.misconceptions?.some(mapping =>
+        && row.answer_kind === row.submitted_kind;
+      // Only a scored, sealed check may carry a positive pre-issue witness.
+      // Do not consult disclosures made after the attempt or infer independence.
+      const assisted = compatible && row.definition_digest === current && row.assessment_definition_seal === current
+        && row.origin_at_issue === 'known_assisted' && (row.final_origin === null
+          || (row.final_origin === 'known_assisted' && row.consumed_attempt === row.attempt_id
+            && row.consumed_sequence === row.sequence));
+      outcomes.push({ questionId: question, correct: row.correct === 1,
+        origin: assisted ? 'known_assisted' : 'legacy_independence_unknown' });
+      const eligible = compatible && row.correct === 0 && !!definition.misconceptions?.some(mapping =>
           mapping.id === row.mapping_id && mapping.objectiveId === objectiveId && mapping.ruleVersion === ruleVersion);
       return { question, issue: row.issue_id, attempt: row.attempt_id, sequence: row.sequence, session: row.session_id,
         seal, current, mapping: row.mapping_id, eligible, correct: row.correct };
     });
-    const outcomes: ObjectiveEvidence['outcomes'] = rows.map(row => ({ questionId: row.question_id as QuestionId,
-      correct: row.correct === 1, origin: 'legacy_independence_unknown' }));
     const correct = outcomes.filter(o => o.correct).length;
     let signal: PlanningSignal = 'unknown';
     if (correct > 0) signal = correct === outcomes.length ? 'recent_success' : 'mixed_evidence';
