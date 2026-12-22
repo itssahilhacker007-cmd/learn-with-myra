@@ -32,7 +32,7 @@ test('exact view, committed authority, no duplicate entry or early departure', (
   const live = w.snapshot();
   assert.equal(w.apply(initial,() => true,'enter','solar'),false);
   assert.equal(w.act('enter','moon'),false);
-  assert.equal(w.act('depart'),false);
+  assert.equal(w.act(...['depart'] as unknown as Operation),false);
   assert.equal(w.snapshot(),live);
   assert.ok(w.act('language','mr'));
   assert.equal(w.snapshot().active,live.active);
@@ -40,6 +40,21 @@ test('exact view, committed authority, no duplicate entry or early departure', (
   w.dispose();
   assert.equal(live.active!.owner.snapshot().phase,'disposed');
   assert.equal(w.act('enter','light'),false);
+  assert.equal(w.snapshot().active,null);
+});
+
+test('direct disposal cannot become an authorized return before orphan retirement', async () => {
+  const w = setup();
+  w.act('enter','moon');
+  const live = w.snapshot();
+  live.active!.owner.dispose();
+  assert.equal(live.active!.owner.snapshot().phase,'disposed');
+  for (const args of [['depart'],['depart',true],[{kind:'depart'}],['enter','moon']]) {
+    assert.equal(w.apply(live,() => true,...args as Operation),false);
+    assert.equal(w.snapshot(),live);
+  }
+  await Promise.resolve();
+  assert.equal(w.snapshot().mode,'unavailable');
   assert.equal(w.snapshot().active,null);
 });
 

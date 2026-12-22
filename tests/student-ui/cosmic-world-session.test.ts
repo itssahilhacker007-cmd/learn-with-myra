@@ -82,7 +82,7 @@ test('Solar revocation clears guidance and arrangements independently across wor
   worlds[1].dispose();
 });
 
-test('preview choices, markers and review survive translation then clear on Exit', () => {
+test('preview choices survive translation and clear on direct disposal without granting return', async () => {
   const w = createCosmicWorld(syntheticDemo);
   w.apply(w.snapshot(),() => true,'enter','preview');
   const demo = w.snapshot().active!;
@@ -101,14 +101,14 @@ test('preview choices, markers and review survive translation then clear on Exit
   assert.equal(session.snapshot(),review);
   assert.equal(controls()('clear'),false);
   const old = controls();
+  const view = w.snapshot();
   owner.dispose();
-  assert.ok(w.apply(w.snapshot(),() => true,'depart'));
+  assert.equal(w.apply(view,() => true,...['depart'] as never),false);
+  assert.equal(w.snapshot(),view);
   assert.deepEqual(session.snapshot(),first);
   assert.equal(old('edit'),false);
-  w.apply(w.snapshot(),() => true,'enter','preview');
-  const next = w.snapshot().active!;
-  assert.ok(next.id === 'preview');
-  assert.notEqual(next.session,session);
-  assert.deepEqual(next.session.snapshot(),first);
+  await Promise.resolve();
+  assert.equal(w.snapshot().mode,'unavailable');
+  assert.equal(w.snapshot().active,null);
   w.dispose();
 });

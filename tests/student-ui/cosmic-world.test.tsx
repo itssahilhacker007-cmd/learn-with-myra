@@ -1,9 +1,9 @@
 import React from 'react';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CosmicAdventureWorld, worldHandlers } from '../../src/student/missions/world/CosmicAdventureWorld';
-import { createCosmicWorld, syntheticDemo, type CosmicWorld } from '../../src/student/missions/world/cosmicWorldState';
+import { createCosmicWorld, syntheticDemo, type CosmicWorld, type Operation } from '../../src/student/missions/world/cosmicWorldState';
 import { copy, destinations } from '../../src/student/missions/world/cosmicWorldContent';
 import { missionHandlers } from '../../src/student/missions/MissionShell';
 import { observatoryPresentation } from '../../src/student/missions/observatory/NightSkyObservatory';
@@ -14,7 +14,7 @@ import { moonPresentation } from '../../src/student/missions/moon/MoonMission';
 import { asteroidPresentation } from '../../src/student/missions/asteroids/AsteroidExplorer';
 import { satellitePresentation } from '../../src/student/missions/satellite/SatelliteStation';
 import { classificationPresentation } from '../../src/student/missions/classification/CosmicClassification';
-import { challengePresentation } from '../../src/student/missions/challenge/FinalChallenge';
+import { challengeControls, challengePresentation } from '../../src/student/missions/challenge/FinalChallenge';
 
 // Simulate committed bindings. No mount or browser execution.
 function binding(world: CosmicWorld) {
@@ -25,7 +25,18 @@ function binding(world: CosmicWorld) {
 
 function shell(world: CosmicWorld) {
   const demo = world.snapshot().active!;
-  const shared = {lang:world.snapshot().lang,onExit:binding(world).onExit};
+  // Capture the production layout effect and simulate its commit. Only the
+  // actual missionHandlers.exit below invokes the host's continuation.
+  let commit: React.EffectCallback | undefined;
+  const hook = mock.method(React,'useLayoutEffect',(effect: React.EffectCallback) => { commit = effect; });
+  const host = (() => {
+    try { return world.Mission({view:world.snapshot()}); }
+    finally { hook.mock.restore(); }
+  })();
+  assert.ok(host && commit);
+  assert.equal(host.props.demo,demo);
+  const cleanup = commit();
+  const shared = {lang:host.props.lang,onExit:host.props.onExit};
   const props = (() => {
     switch (demo.id) {
       case 'sky': return observatoryPresentation({ ...shared, session:demo.session });
@@ -41,7 +52,8 @@ function shell(world: CosmicWorld) {
   })();
   assert.equal(props.owner,demo.owner);
   const committed: {current:typeof props | null} = {current:props};
-  return { committed, ...missionHandlers(props,demo.owner.snapshot(),committed) };
+  return { committed, unbind: () => { if (cleanup) cleanup(); },
+    ...missionHandlers(props,demo.owner.snapshot(),committed) };
 }
 
 const render = (world: CosmicWorld) => renderToStaticMarkup(<CosmicAdventureWorld world={world}/>);
@@ -130,11 +142,11 @@ test('unmount, replacement and stale departure cannot affect a later world or mi
   old.committed.current = binding(b).props;
   assert.equal(old.enter('sky'),false);
   binding(a).enter('light');
-  const previous = binding(a);
-  assert.equal(previous.onExit(),false);
+  const previous = shell(a);
+  assert.ok(!('onExit' in binding(a)));
   shell(a).exit();
   binding(a).enter('preview');
-  assert.equal(previous.onExit(),false);
+  previous.exit();
   assert.equal(a.snapshot().active?.id,'preview');
   assert.equal(b.snapshot().active,null);
   a.dispose();
@@ -144,19 +156,92 @@ test('interrupted Exit retires an orphan without bypassing the shell or touching
   const w = createCosmicWorld(syntheticDemo);
   binding(w).enter('moon');
   const interrupted = shell(w);
-  w.snapshot().active!.owner.subscribe(() => { interrupted.committed.current = null; });
+  const live = w.snapshot();
+  live.active!.owner.subscribe(() => { interrupted.committed.current = null; });
   interrupted.exit();
+  assert.equal(live.active!.owner.snapshot().phase,'disposed');
+  assert.equal(w.apply(live,() => true,...['depart'] as unknown as Operation),false);
+  assert.equal(w.snapshot(),live);
   await Promise.resolve();
   assert.equal(w.snapshot().mode,'unavailable');
   assert.equal(w.snapshot().active,null);
   const fresh = createCosmicWorld(syntheticDemo);
   binding(fresh).enter('moon');
-  shell(fresh).exit();
+  let returns = 0;
+  fresh.subscribe(() => { if (fresh.snapshot().mode === 'map') returns++; });
+  const original = shell(fresh);
+  original.exit();
+  const map = fresh.snapshot();
+  assert.equal(map.mode,'map');
+  original.exit();
+  assert.equal(fresh.snapshot(),map);
   assert.ok(binding(fresh).enter('moon'));
   const current = fresh.snapshot();
+  original.exit();
+  assert.equal(returns,1);
   await Promise.resolve();
   assert.equal(fresh.snapshot(),current);
   fresh.dispose();
+});
+
+test('world host unbinding or a superseded view suppresses return even with a live shell binding', async () => {
+  for (const reason of ['unbind','translate']) {
+    const w = createCosmicWorld(syntheticDemo);
+    binding(w).enter('moon');
+    const old = shell(w);
+    if (reason === 'unbind') old.unbind();
+    else assert.ok(binding(w).language('mr'));
+    old.exit();
+    assert.equal(w.snapshot().mode,'mission');
+    await Promise.resolve();
+    assert.equal(w.snapshot().mode,'unavailable');
+    assert.equal(w.snapshot().active,null);
+  }
+});
+
+test('terminal revocation and disposal win during authorized Exit', async () => {
+  for (const end of ['revoke','dispose'] as const) {
+    const w = createCosmicWorld(syntheticDemo);
+    binding(w).enter('preview');
+    const exit = shell(w).exit;
+    const seen: string[] = [];
+    w.subscribe(() => seen.push(w.snapshot().mode));
+    w.snapshot().active!.owner.subscribe(w[end]);
+    exit();
+    await Promise.resolve();
+    assert.deepEqual(seen,[end === 'revoke' ? 'unavailable' : 'closed']);
+    assert.equal(w.snapshot().active,null);
+  }
+});
+
+test('Final Challenge shell Exit clears review and temporary records before fresh re-entry', async () => {
+  const w = createCosmicWorld(syntheticDemo);
+  binding(w).enter('preview');
+  const demo = w.snapshot().active!;
+  assert.ok(demo.id === 'preview');
+  const {session} = demo;
+  const first = session.snapshot();
+  shell(w).perform('enter');
+  const controls = () => challengeControls(session,() => true,session.snapshot());
+  assert.ok(controls()('choose','preview-sky-0'));
+  assert.ok(controls()('mark'));
+  assert.ok(controls()('review'));
+  const review = session.snapshot();
+  assert.ok(binding(w).language('mr'));
+  assert.equal(session.snapshot(),review);
+  const stale = controls();
+  shell(w).exit();
+  assert.equal(w.snapshot().mode,'map');
+  assert.deepEqual(session.snapshot(),first);
+  assert.equal(stale('edit'),false);
+  assert.ok(binding(w).enter('preview'));
+  const next = w.snapshot().active!;
+  assert.ok(next.id === 'preview');
+  assert.notEqual(next.session,session);
+  assert.deepEqual(next.session.snapshot(),first);
+  await Promise.resolve();
+  assert.equal(w.snapshot().active,next);
+  w.dispose();
 });
 
 test('replacement during lifecycle notification suppresses obsolete pending and exit delegates', () => {

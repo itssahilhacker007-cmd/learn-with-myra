@@ -1,3 +1,5 @@
+import React from 'react';
+import { CosmicMissionHost } from './CosmicMissionHost';
 import { destination, type Destination, type Language } from './cosmicWorldContent';
 import { openDemo, type Demo } from './cosmicWorldSession';
 
@@ -9,7 +11,7 @@ export type WorldView = Readonly<{
   lang: Language;
   focus: Destination | null;
 }>;
-export type Operation = ['enter', Destination] | ['language', Language] | ['depart'];
+export type Operation = ['enter', Destination] | ['language', Language];
 
 export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Language = 'en') {
   const valid = fixture === syntheticDemo && (language === 'en' || language === 'mr');
@@ -61,10 +63,29 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
     if (current === next) notify();
   }
 
+  // Stable component per world. Only the committed host passes this private
+  // continuation down to MissionShell. No snapshot or public operation carries it.
+  function Mission({ view }: { view: WorldView }) {
+    let committed = false;
+    React.useLayoutEffect(() => {
+      committed = true;
+      return () => { committed = false; };
+    });
+    if (view !== current || !current.active) return null;
+    const demo = current.active;
+    function onExit() {
+      if (!committed || busy || notifying || current !== view || current.active !== demo ||
+        demo.owner.snapshot().phase !== 'disposed') return;
+      committed = false;
+      leave('map');
+    }
+    return React.createElement(CosmicMissionHost, { demo, lang: view.lang, onExit });
+  }
+
   function apply(expected: WorldView, bound: () => boolean, ...args: Operation) {
     const [kind,value] = args;
     if (expected !== current || busy || notifying || typeof bound !== 'function' ||
-      current.mode === 'closed' || args.length !== (kind === 'depart' ? 1 : 2)) return false;
+      current.mode === 'closed' || args.length !== 2 || (kind !== 'enter' && kind !== 'language')) return false;
     busy = true;
     try {
       if (bound() !== true || current !== expected) return false;
@@ -97,11 +118,6 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
           return false;
         }
         current = Object.freeze({ ...current, mode: 'mission', active: demo, focus: null });
-      } else if (kind === 'depart') {
-        // MissionShell disposes the owner before delegating its authorized Exit.
-        if (current.active?.owner.snapshot().phase !== 'disposed') return false;
-        leave('map');
-        return current.mode === 'map';
       } else return false;
       const published = current;
       notify();
@@ -114,7 +130,7 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
   }
 
   return Object.freeze({
-    snapshot: () => current, apply,
+    snapshot: () => current, apply, Mission,
     revoke: () => leave('unavailable'), dispose: () => leave('closed'),
     subscribe(notify: () => void) {
       const entry = { notify };

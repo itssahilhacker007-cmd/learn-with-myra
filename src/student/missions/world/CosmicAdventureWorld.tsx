@@ -1,5 +1,4 @@
 import React, { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { CosmicMissionHost } from './CosmicMissionHost';
 import { CosmicWorldMap } from './CosmicWorldMap';
 import { copy, type Destination, type Language } from './cosmicWorldContent';
 import type { CosmicWorld, WorldView } from './cosmicWorldState';
@@ -11,7 +10,6 @@ export function worldHandlers(binding: Binding, committed: React.RefObject<Bindi
   return {
     enter: (id: Destination) => world.apply(view,bound,'enter',id),
     language: (lang: Language) => world.apply(view,bound,'language',lang),
-    onExit: () => world.apply(view,bound,'depart'),
   };
 }
 
@@ -50,7 +48,7 @@ export function CosmicAdventureWorld({ world }: { world: CosmicWorld }) {
     {mode === 'map' && <CosmicWorldMap lang={lang} enter={actions.enter}/>}
     {active && <>
       <p className="cosmic-return" tabIndex={-1}>{copy.back[lang]}</p>
-      <CosmicMissionHost demo={active} lang={lang} onExit={actions.onExit}/>
+      <world.Mission view={view}/>
     </>}
     {(mode === 'closed' || mode === 'unavailable') && <p role="status">{copy[mode][lang]}</p>}
   </section>;
