@@ -9,7 +9,7 @@ import { CurriculumIndex } from '../../education/curriculum/index';
 import { applyInstruction, type Action } from '../../education/instruction/checkRepo';
 import type { Environment, InstructionRequest } from '../../education/instruction/commandRepo';
 import { readObjectiveEvidenceSnapshot } from '../../education/instruction/evidence';
-import { classifyOrigin, priorExposure } from '../../education/instruction/provenance';
+import { aidPins, classifyOrigin, priorExposure } from '../../education/instruction/provenance';
 import { recordUnclassifiedResource } from '../../education/instruction/exposureRepo';
 import { recoverInstruction } from '../../education/instruction/stateRepo';
 import { createLearningSession } from '../../education/storage/sessionRepo';
@@ -259,3 +259,50 @@ test('P4 shared family: changing a sibling definition cannot erase or transfer t
     step(later,'check',{type:'issue',question:'demo:question:lamp-order'});
     assert.equal(issued(later).origin_at_issue,unknown);
   }));
+
+for (const variant of ['shared sibling','encouragement','Marathi material','Marathi question'] as const) {
+  test('R1 unknown through reconciliation: '+variant,()=>{
+    const pkg=fictionalInstructionPackage();
+    const material=variant==='Marathi material'?'demo:instruction:small-clue-mr':hint.material;
+    pkg.instruction.materials.find(m=>m.id===material)!.exposure=['demo:exposure:facing'];
+    if(variant==='encouragement') {
+      pkg.records.find(r=>r.recordKey==='demo:knowledge:lamp-hint-en')!.text='Take a short break if you need one.';
+    }
+    const sibling=variant==='shared sibling';
+    const index=sibling?curriculum('facing',true):new CurriculumIndex(loadSyntheticPackage(JSON.stringify(pkg),fictionalAuthorities));
+    return fixture(index,e=>{
+      step(e,'start',guide);
+      step(e,'help',{...hint,material});
+      const target=variant==='Marathi question'?{...e,sessionId:createLearningSession(e.db,e.owner,index,
+        {...scope,requestedLanguage:'mr'},1000,60000).sessionId}:e;
+      if(target!==e) step(target,'start',guide);
+      const id=sibling?'demo:question:lamp-order':question;
+      assert.equal(prior(target,id).family,true);
+      step(target,'check',{type:'issue',question:id});
+      const issue=issued(target);
+      const answer=sibling?{...request(target),questionId:id as QuestionId,
+        answer:{kind:'arrangement' as const,itemIds:['look','name']}}:request(target);
+      const result=svc(target).submit(target.owner,target.sessionId,answer);
+      assert.ok(result.kind==='graded' && result.response.correct);
+      const graded=outcomes(target).find(o=>o.questionId===id)!;
+      step(target,'continue',{type:'consume'});
+      assert.deepEqual([issue.origin_at_issue,graded.origin,issued(target).final_origin],[unknown,unknown,unknown]);
+      if(variant!=='Marathi question') assert.equal(aidPins(index,index.instruction()!.materials.find(m=>m.id===material)!),undefined);
+    });
+  });
+}
+
+test('R1 exact association excludes changed definitions and siblings even on fresh disclosure',()=>{
+  const pkg=fictionalInstructionPackage();
+  pkg.instruction.alignments[1].exposureFamily=pkg.instruction.alignments[0].exposureFamily;
+  const original=curriculum(undefined,true);
+  const material=pkg.instruction.materials.find(m=>m.id===worked.material)!;
+  assert.equal(aidPins(original,material)?.length,1);
+  const changed=new CurriculumIndex(loadSyntheticPackage(JSON.stringify(pkg),i=>{
+    const defs=structuredClone(syntheticAssessmentDefinitions(i));
+    defs[0].feedback.correct.en='Changed synthetic feedback.';
+    return {...fictionalAuthorities(i),activities:undefined,assessment:AssessmentCatalog.synthetic(i,defs)};
+  }));
+  assert.equal(changed.digest,original.digest);
+  assert.equal(aidPins(changed,material),undefined);
+});

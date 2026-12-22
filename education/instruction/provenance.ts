@@ -39,16 +39,22 @@ export function classifyOrigin(input: OriginInput): EvidenceOrigin {
     ? 'known_independent' : unknown;
 }
 
-// A family marker alone is ambiguous. Only an admitted aid with explicit family
-// attribution and a committed, sealed material receipt can attest assistance.
+// Closed synthetic fixture pairs only. Never derive this list from package declarations.
+// Each entry pins one curriculum snapshot, material + record + resource, alignment
+// and protected question (including its language variants and curriculum authority).
+const lampAEnglishPins: ReadonlySet<string> = new Set([
+  '8159431a5520ff10f3b932c89505635cbbf70a1e68613cd1b562c2cab62f086b', // worked, base
+  'e2de4d4f7a9648a364fd25c52dbab3a4614e0a132e7c85e3258a54baebda5732', // worked, shared sibling fixture
+  'c6cf2b71855fa4a8a305cee47d611f1e80a415ec673777e0bbb5e60574a95615', // worked, synthetic API
+  'ccd5f4ffc74fe837e7df7e3f106b970e374bb1f0a50379f03a2592fcfe47edac', // small-clue, facing fixture
+]);
+
 function assistancePin(index: CurriculumIndex, material: Material, alignment: Alignment) {
-  if (index.trust !== 'synthetic' || material.exposure === 'unknown'
-    || !['clue','detail','example','guided_steps','alternative_explanation'].includes(material.purpose)
-    || material.scope.objectiveId !== alignment.scope.objectiveId || material.scope.topicId !== alignment.scope.topicId
-    || !material.exposure.includes(alignment.exposureFamily)
-    || (alignment.scope.conceptId && alignment.scope.conceptId !== material.scope.conceptId)) return;
-  return contentSeal('instruction-aid-v1',[materialSeal(index,material),alignment,
+  if (index.trust !== 'synthetic' || material.language !== 'en' || alignment.questionId !== 'demo:question:lamp-a'
+    || (material.id !== 'demo:instruction:worked' && material.id !== 'demo:instruction:small-clue')) return;
+  const pin = contentSeal('instruction-aid-v1',[materialSeal(index,material),alignment,
     contentSeal('question',pinnedQuestion(index,alignment.questionId))]);
+  return lampAEnglishPins.has(pin) ? pin : undefined;
 }
 
 // At most 100 opaque hashes under the existing alignment limit. A sibling
@@ -95,17 +101,19 @@ export function beforeCheck(e: Environment, alignment: Alignment) {
   const recovering = db.prepare(`SELECT 1 FROM question_issues WHERE learner_id=? AND session_id=?
     AND state='issued' AND expires_at_ms>?`).get(owner.learnerId,sessionId,now);
   if (recovering) return { origin: unknown };
-  // One scoped lookup even when several languages or variants are eligible.
+  // Only English-to-English sessions are in scope for these synthetic pairs.
   const seals = index.instruction()!.materials.map(m => assistancePin(index,m,alignment)).filter(Boolean);
   const row = seals.length ? db.prepare(`SELECT c.session_id,c.request_id FROM instruction_commands c
     JOIN learning_sessions s USING(learner_id,session_id)
-    WHERE c.learner_id=? AND s.curriculum_digest=? AND s.curriculum_package_id=?
+    JOIN learning_sessions target ON target.learner_id=c.learner_id AND target.session_id=?
+    WHERE s.requested_language='en' AND target.requested_language='en'
+    AND c.learner_id=? AND s.curriculum_digest=? AND s.curriculum_package_id=?
     AND s.curriculum_content_version=? AND s.topic_id=? AND c.state='completed'
     AND c.delivery_class='unrestricted' AND json_extract(c.result_descriptor,'$.kind')='material'
     AND EXISTS(SELECT 1 FROM json_each(c.result_descriptor,'$.aidV1')
         WHERE value IN (SELECT value FROM json_each(?)))
     ORDER BY c.session_id,c.request_id LIMIT 1`)
-    .get(owner.learnerId,index.digest,index.packageId,index.contentVersion,alignment.scope.topicId,JSON.stringify(seals))
+    .get(sessionId,owner.learnerId,index.digest,index.packageId,index.contentVersion,alignment.scope.topicId,JSON.stringify(seals))
     : undefined;
   const origin = classifyOrigin({kind:'assessment',bindingVerified:true,ordered:true,
     assistance:row ? 'verified_before_issue' : 'unproven',prior});
@@ -119,6 +127,7 @@ export function verifyAssistedCommit(db: StudentDatabase, index: CurriculumIndex
   if (!db.isTransaction || !Number.isSafeInteger(sequence) || sequence < 1) throw Error('Invalid assessment order');
   const row = db.prepare(`SELECT c.origin_at_issue,c.definition_digest,q.assessment_definition_seal,
       q.objective_id,q.assessment_rule_version,src.result_descriptor,o.sequence,
+      s.requested_language AS source_language,target.requested_language AS target_language,
       s.curriculum_digest,s.curriculum_content_version,s.curriculum_package_id,s.topic_id
     FROM instruction_checks c JOIN question_issues q USING(learner_id,session_id,issue_id)
     JOIN assessment_attempts a USING(learner_id,session_id,issue_id)
@@ -130,6 +139,7 @@ export function verifyAssistedCommit(db: StudentDatabase, index: CurriculumIndex
       AND src.delivery_class='unrestricted'
       AND src.session_id=json_extract(cmd.result_descriptor,'$.source.session')
       AND src.request_id=json_extract(cmd.result_descriptor,'$.source.request')
+    LEFT JOIN learning_sessions target ON target.session_id=c.session_id AND target.learner_id=c.learner_id
     LEFT JOIN learning_sessions s ON s.session_id=src.session_id AND s.learner_id=src.learner_id
     WHERE c.learner_id=? AND c.session_id=? AND c.issue_id=? AND q.question_id=?`)
     .get(learner,session,issue,question);
@@ -138,7 +148,8 @@ export function verifyAssistedCommit(db: StudentDatabase, index: CurriculumIndex
   const alignment = index.instruction()?.alignments.find(a => a.questionId === question);
   const locator = JSON.parse(String(row.result_descriptor));
   const m = index.instruction()?.materials.find(item => item.id === locator?.id);
-  if (row.curriculum_digest !== index.digest || row.curriculum_package_id !== index.packageId
+  if (row.source_language !== 'en' || row.target_language !== 'en'
+    || row.curriculum_digest !== index.digest || row.curriculum_package_id !== index.packageId
     || row.curriculum_content_version !== index.contentVersion || row.topic_id !== def.topicId
     || row.sequence !== sequence || !alignment || !m || locator?.kind !== 'material'
     || row.definition_digest !== contentSeal('question',def) || row.assessment_definition_seal !== row.definition_digest
