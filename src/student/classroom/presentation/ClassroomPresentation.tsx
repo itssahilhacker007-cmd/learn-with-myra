@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
-import { messages, panels, words, type Condition, type Language, type Lesson, type Panel, type Text } from './presentationContent';
+import { sampleLesson, messages, panels, words, type Condition, type Language, type Lesson, type Panel, type Text } from './presentationContent';
+import { VoicePresentation } from './VoicePresentation';
 import { TeacherSpace } from './TeacherSpace';
 import { Smartboard } from './Smartboard';
 
@@ -117,7 +118,10 @@ export function ClassroomPresentation(props: Props) {
           </>}
         </div>
       </div>
-      <TeacherSpace lang={lang}/>
+      <TeacherSpace lang={lang} artwork={visible === sampleLesson ? 'sample' : undefined}
+        presentation={condition === 'loading' ? 'preparing' : visible ? 'neutral' : 'unavailable'}>
+        <VoicePresentation lang={lang}/>
+      </TeacherSpace>
     </div>
   </section>;
 }

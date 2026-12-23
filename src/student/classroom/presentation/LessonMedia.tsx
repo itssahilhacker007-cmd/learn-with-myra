@@ -95,5 +95,5 @@ export function LessonMedia({ lesson, lang, pending, kind }: {
   if (pending) return <p role="status">{messages.loading[lang]}</p>;
   if (kind === 'video') return <p>{videoMissing[lang]}</p>;
   if (kind !== undefined || lesson.illustration !== 'shadow') return <p>{words.noPicture[lang]}</p>;
-  return <ShadowSteps key={lang + material.revision} lang={lang}/>;
+  return <div key={lang + material.revision}><ShadowSteps lang={lang}/></div>;
 }

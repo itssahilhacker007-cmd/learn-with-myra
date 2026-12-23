@@ -39,10 +39,11 @@ test('Marathi chrome, content, controls and fallbacks stay translated', () => {
 
 test('original diagram has a written equivalent and the teacher and media need no external assets', () => {
   const html = render('ready');
-  assert.match(html,/<figcaption>A block stops some of the light.*shadow\.<\/figcaption>/);
-  assert.match(html,/<aside .*MISS\. MYRA.*Teacher space · Illustration unavailable/s);
+  assert.match(html,/<figcaption aria-live="polite">A block stops some of the light.*shadow\.<\/figcaption>/);
+  assert.match(html,/<aside .*MISS\. MYRA.*Sample teacher illustration/s);
   assert.match(html,/No audio or video in this preview/);
-  assert.equal(html.match(/aria-hidden="true" focusable="false"/g)?.length,2);
+  assert.equal(html.match(/<svg(?=[^>]*aria-hidden="true")(?=[^>]*focusable="false")/g)?.length,2);
+  assert.match(html,/Remove the block.*Show both steps.*Read both steps.*Without the block/s);
   assert.doesNotMatch(html,/<img|<video|<audio|<iframe|<source|href=|src=/);
 });
 
@@ -53,7 +54,8 @@ test('missing illustration and optional passages hide dependent choices in both 
     const html = renderToStaticMarkup(<ClassroomPresentation lesson={limited} condition="ready" initialLanguage={initialLanguage}/>);
     assert.match(html,initialLanguage === 'en' ? /Illustration unavailable. Use the written/ : /चित्र उपलब्ध नाही. लिखित/);
     assert.doesNotMatch(html,/Only English|>Example<|>Another way<|>Think about it<|>उदाहरण<|>विचार करा<|<figure/);
-    assert.equal(html.match(/<button /g)?.length,3);
+    assert.match(html,/Teacher space · Illustration unavailable|शिक्षिकेसाठी जागा/);
+    assert.equal(html.match(/<button [^>]*aria-pressed/g)?.length,3);
   }
 });
 

@@ -32,8 +32,8 @@ export function TeacherCharacter({ lang, presentation, artwork }: {
   if (presentation === 'hidden') return null;
   const state = Object.hasOwn(labels, presentation) ? presentation : 'unavailable';
   const shown = artwork === 'sample' && (state === 'neutral' || state === 'preparing');
-  return <figure lang={lang}>
+  return <div lang={lang}>
     {shown ? <TeacherIllustration decorative/> : <Book/>}
-    <figcaption role="status">{labels[state === 'neutral' && !shown ? 'unavailable' : state][lang]}</figcaption>
-  </figure>;
+    <p role="status">{labels[state === 'neutral' && !shown ? 'unavailable' : state][lang]}</p>
+  </div>;
 }
