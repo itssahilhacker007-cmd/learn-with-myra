@@ -17,9 +17,11 @@
   font: inherit;
   padding: .35rem;
 }
-.myra-learning :is(select,input,[tabindex]):focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }
-.myra-learning button:disabled { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
+.myra-learning :is(select,input):focus-visible,
+.study-shell :is(h1,h2)[tabindex]:focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }
+.myra-learning button:is(:disabled,[aria-disabled="true"]) { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
 .myra-learning details > :is(p,ul) { margin-block: .5rem; }
+.myra-learning .study-choice:focus-within { outline: 3px solid #94430c; outline-offset: 2px; }
 .myra-learning fieldset { border: 0; padding: 0; margin: 0; }
 .myra-learning legend { max-inline-size: 100%; font-weight: 700; margin-block-end: .75rem; }
 .myra-learning .study-choice {
@@ -31,7 +33,12 @@
 .myra-learning ol li { margin-block-end: 1rem; }
 .myra-learning .study-grid { margin-block-start: .75rem; }
 .myra-learning .study-grid button { padding: 1rem min(1rem, 6%); font-size: 1.125rem; }
-.myra-learning nav button:first-child { color: white; background: #12665c; }
+.myra-learning nav button[aria-current="page"] {
+  color: white;
+  background: #12665c;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
 .myra-learning .study-grid small { display: block; color: #405467; font-weight: 500; }
 .myra-learning .study-grid svg { margin-block-end: .625rem; }
 .myra-learning .study-grid p { margin-block: .75rem; }

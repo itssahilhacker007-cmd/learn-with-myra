@@ -26,7 +26,7 @@ const dashboard = pair('Dashboard','मुख्य पान');
 type BarProps = { page: Page; lang: Language; ready: boolean; go: (target: Travel) => void };
 function Navigation({ page, lang, ready, go }: BarProps) {
   return <nav className="study-nav" lang={lang} aria-label={pair('Student navigation','विद्यार्थी मार्गदर्शन')[lang]}>
-    {page !== 'home' && <button type="button" onClick={() => go('back')}>← {pair('Back','मागे')[lang]}</button>}
+    {page !== 'home' && <button type="button" onClick={() => go('back')}><span aria-hidden="true">← </span>{pair('Back','मागे')[lang]}</button>}
     {destinations.map(target => <button type="button" key={target} data-page={target}
       aria-current={page === target ? 'page' : undefined}
       disabled={!allowed(target,ready) && target !== page} onClick={() => go(target)}>
@@ -35,7 +35,13 @@ function Navigation({ page, lang, ready, go }: BarProps) {
   </nav>;
 }
 
-type AdventureProps = Omit<BarProps,'go'> & { go: ReturnType<typeof bindNavigation> };
+export function focusDestination(node: HTMLElement | null, restore?: Page) {
+  const previous = restore && node?.querySelector<HTMLButtonElement>(
+    '[data-page="' + restore + '"]:not(:disabled)');
+  (previous || node?.querySelector<HTMLElement>('[data-heading]') || node)?.focus();
+}
+
+type AdventureProps = Omit<BarProps,'go'> & { go: ReturnType<typeof bindNavigation>; restore?: Page };
 function Adventure(props: AdventureProps) {
   const { lang } = props;
   const [world, setWorld] = useState<CosmicWorld>();
@@ -47,13 +53,16 @@ function Adventure(props: AdventureProps) {
   return world ? <WorldPreview {...props} world={world}/> : null;
 }
 
-function WorldPreview({ world, go, ready }: AdventureProps & { world: CosmicWorld }) {
+function WorldPreview({ world, go, ready, restore }: AdventureProps & { world: CosmicWorld }) {
   const view = useSyncExternalStore(world.subscribe,world.snapshot,world.snapshot);
-  return <>
+  const root = useRef<HTMLElement>(null);
+  // Wait for the map to mount. Mission entry and Exit manage their own focus.
+  useLayoutEffect(() => { focusDestination(root.current,restore); }, [world,restore]);
+  return <main className="study-shell" ref={root} tabIndex={-1} lang={view.lang} aria-label={pages.cosmic[view.lang]}>
     {!view.active && <Navigation page="cosmic" lang={view.lang} ready={ready}
       go={target => go(target,world,view)}/>}
     <CosmicAdventureWorld world={world}/>
-  </>;
+  </main>;
 }
 
 // A self-contained sample, without production routing or student data.
@@ -75,10 +84,7 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
     return () => { current.current = null; };
   }, [binding]);
   useLayoutEffect(() => {
-    const node = root.current;
-    const restore = route.restore && node?.querySelector<HTMLButtonElement>(
-      '[data-page="' + route.restore + '"]:not(:disabled)');
-    (restore || node?.querySelector<HTMLElement>('[data-heading]') || node)?.focus();
+    focusDestination(root.current,route.restore);
   }, [route]);
   const go = bindNavigation(binding,current,(next,code) => {
     if (next.page === 'classroom' || next.page === 'revision' || next.page === 'practice') remember(next.page);
@@ -89,13 +95,13 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
     if (current.current === binding && ready) change(next);
   }};
   const bar = { page, lang, ready, go };
+  if (page === 'cosmic') return <Adventure {...bar} restore={route.restore}/>;
   return <main className="study-shell" ref={root} tabIndex={-1} lang={lang} aria-label={pages[page][lang]}>
-    {page !== 'home' && page !== 'cosmic' && <Navigation {...bar}/>}
-    {page === 'cosmic' && <Adventure {...bar}/>}
+    {page !== 'home' && <Navigation {...bar}/>}
     {page === 'classroom' && <ClassroomPresentation lesson={lesson} initialLanguage={lang}
       onLanguageChange={code => { if (current.current === binding) setLang(code); }}
       condition={ready ? 'ready' : availability === 'loading' ? 'loading' : availability === 'empty' ? 'empty' : 'recoverable'}/>}
-    {page !== 'classroom' && page !== 'cosmic' && <div className="myra-class-preview myra-learning">
+    {page !== 'classroom' && <div className="myra-class-preview myra-learning">
       <header>
         <div className="myra-utilities">
           {page === 'home' && <strong>{pair('Welcome to MYRA','मायरासोबत शिकूया')[lang]}</strong>}
@@ -121,7 +127,9 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
         <section>
           <h2>{pair('Subjects','विषय')[lang]}</h2>
           {ready ? <div className="study-grid">{subjects.map((group,subject) =>
-            <button type="button" key={subject} onClick={() => { if (go('revision')) change({...first,subject}); }}>
+            <button type="button" key={subject}
+                aria-label={group[0][0].subject[lang] + ' · ' + pages.revision[lang] + ' · ' + group.map(c => c[0].chapter[lang]).join(', ')}
+                onClick={() => { if (go('revision')) change({...first,subject}); }}>
               {group[0][0].subject[lang]}
               <small>{group.map(c => c[0].chapter[lang]).join(' · ')}</small>
             </button>)}</div> : <StudyNotice {...study}/>}
@@ -131,7 +139,7 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
             <h2>{pair('Recently opened here','या पानावर अलीकडे पाहिलेले')[lang]}</h2>
             {recent && ready && lesson ? <>
               <p>{pages[recent][lang]} · {lesson.title[lang]}</p>
-              <button type="button" onClick={() => go(recent)}>{pair('Reopen topic','घटक पुन्हा उघडा')[lang]}</button>
+              <button type="button" aria-label={[pair('Reopen topic','घटक पुन्हा उघडा')[lang],pages[recent][lang],lesson.title[lang]].join(' · ')} onClick={() => go(recent)}>{pair('Reopen topic','घटक पुन्हा उघडा')[lang]}</button>
             </> : <p>{pair('No recent topic available.','अलीकडील घटक उपलब्ध नाही.')[lang]}</p>}
           </section>
           <ProgressSummary lang={lang}/>

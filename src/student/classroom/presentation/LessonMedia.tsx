@@ -20,6 +20,8 @@ const replay = pair('Replay', 'पुन्हा दाखवा');
 const reset = pair('Reset', 'सुरुवातीला जा');
 const previous = pair('Previous step', 'मागील टप्पा');
 const next = pair('Next step', 'पुढील टप्पा');
+const playing = pair('Playing', 'प्रात्यक्षिक सुरू आहे');
+const paused = pair('Paused', 'प्रात्यक्षिक थांबवले आहे');
 const stepLabel = pair('Step', 'टप्पा');
 const notice = pair('Sample demonstration · Ungraded · Curriculum approval pending',
   'नमुना प्रात्यक्षिक · गुण नाहीत · अभ्यासक्रमाची मान्यता प्रलंबित');
@@ -57,7 +59,7 @@ export function ShadowDiagram({ lang, frame }: { lang: Language; frame: Frame })
   const motion = deadline ? 'playing' : remaining < duration ? 'paused' : 'still';
   // Point source (50,84). The near corners at x=190 are ±21 from centre.
   // Projecting 300/140 times as far puts the shadow edges at y=39 and 129.
-  return <figure className="myra-ray">
+  return <figure className="myra-ray" lang={lang}>
     <svg aria-hidden="true" focusable="false" viewBox="0 0 410 198" width="410" height="198">
       <defs>
         <linearGradient id={beam}>
@@ -87,7 +89,9 @@ export function ShadowDiagram({ lang, frame }: { lang: Language; frame: Frame })
       </g>
     </svg>
     <figcaption aria-live="polite" aria-atomic="true">
-      <strong>{stepLabel[lang]} {stage+1} / {stages.length}</strong> {stages[stage][lang]}
+      <strong>{stepLabel[lang]} {stage+1} / {stages.length}
+        {motion !== 'still' && ' · ' + (deadline ? playing : paused)[lang]}
+      </strong> {stages[stage][lang]}
     </figcaption>
   </figure>;
 }
@@ -131,13 +135,13 @@ function ShadowSteps({ lang }: { lang: Language }) {
   }, [frame]);
   const { stage, deadline, remaining } = frame;
   const primary = deadline ? pause : stage === last ? replay : remaining < duration ? resume : play;
-  return <div className="myra-steps">
+  return <div className="myra-steps" lang={lang}>
     <p>{notice[lang]}</p>
     <ShadowDiagram lang={lang} frame={frame}/>
     <div role="group" aria-label={pair('Light and shadows','प्रकाश आणि सावल्या')[lang]}>
       <button type="button" onClick={() => act(deadline ? 'pause' : 'play')}>{primary[lang]}</button>
-      <button type="button" disabled={!stage} onClick={() => act('previous')}>{previous[lang]}</button>
-      <button type="button" disabled={stage === last} onClick={() => act('next')}>{next[lang]}</button>
+      <button type="button" aria-disabled={!stage} onClick={() => { if (stage) act('previous'); }}>{previous[lang]}</button>
+      <button type="button" aria-disabled={stage === last} onClick={() => { if (stage < last) act('next'); }}>{next[lang]}</button>
       <button type="button" onClick={() => act('toggle')}>{(stage ? remove : add)[lang]}</button>
       <button type="button" onClick={() => act('reset')}>{reset[lang]}</button>
     </div>

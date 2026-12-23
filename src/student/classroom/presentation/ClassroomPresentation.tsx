@@ -108,7 +108,7 @@ export function ClassroomPresentation(props: Props) {
       </div>
       <p className="myra-sample">{words.preview[lang]}</p>
       {visible && <p className="myra-context">{visible.subject[lang]} / {visible.chapter[lang]}</p>}
-      <h1 id={title}>{visible ? visible.title[lang] : words.classroom[lang]}</h1>
+      <h1 id={title} tabIndex={-1} data-heading="">{visible ? visible.title[lang] : words.classroom[lang]}</h1>
     </header>
     <div className="myra-lesson-layout">
       <div>

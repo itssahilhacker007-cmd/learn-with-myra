@@ -109,6 +109,7 @@
   cursor: pointer;
   color: #12665C;
   font-weight: 700;
+  min-block-size: 44px;
   padding-block: .5rem;
 }
 .myra-class-preview summary:focus-visible { outline: 3px solid #94430c; }
@@ -125,7 +126,7 @@
   color: #465764;
   border-color: #708482;
 }
-.myra-class-preview .myra-steps button:disabled { opacity: .65; cursor: default; }
+.myra-class-preview .myra-steps button[aria-disabled="true"] { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
 .myra-class-preview .myra-ray strong { color: #81d7ce; }
 @media (prefers-reduced-motion: no-preference) {
   .myra-class-preview .myra-ray :is([data-rays="playing"],[data-rays="paused"]) path {

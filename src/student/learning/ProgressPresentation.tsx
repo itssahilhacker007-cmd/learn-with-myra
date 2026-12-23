@@ -22,11 +22,12 @@ export function ProgressSummary({ state, lang }: { state?: ProgressState; lang: 
   const message = ready ? !state.view.hasGoals ? noGoals : !state.view.hasRecords ? missing
     : pair('Learning record loaded.','अभ्यासाची नोंद मिळाली.')
     : busy ? loading : state?.status === 'noSubjects' ? pair('No subjects available.','विषय उपलब्ध नाहीत.') : unavailable;
+  const statusId = React.useId();
   return <section lang={lang} className="myra-concept">
     <h2>{title[lang]}</h2>
-    <p role="status">{message[lang]}</p>
+    <p id={statusId} role="status" aria-atomic="true">{message[lang]}</p>
     {ready && <h3>{state.view.subject.label}</h3>}
-    {busy && <progress aria-label={loading[lang]}/>}
+    {busy && <progress aria-label={title[lang]} aria-describedby={statusId}/>}
   </section>;
 }
 

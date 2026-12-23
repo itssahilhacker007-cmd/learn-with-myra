@@ -18,7 +18,7 @@ export function Picker({ lang, selection, change }: StudyProps) {
       </select>
     </label>;
   }
-  return <div className="study-picker">
+  return <div className="study-picker" lang={lang} role="group" aria-label={pair('Choose study material','अभ्यासाचे साहित्य निवडा')[lang]}>
     {field('subject',pair('Subject','विषय')[lang],subjects.map(s => s[0][0].subject[lang]))}
     {field('chapter',pair('Chapter','धडा')[lang],chapters?.map(c => c[0].chapter[lang]) ?? [])}
     {field('topic',pair('Topic','घटक')[lang],topics?.map(t => t.title[lang]) ?? [])}
@@ -28,7 +28,7 @@ export function Picker({ lang, selection, change }: StudyProps) {
 export function StudyNotice({ lang, availability }: Pick<StudyProps,'lang'|'availability'>) {
   const message = availability === 'loading' ? messages.loading
     : availability === 'empty' ? messages.empty : messages.recoverable;
-  return <p role="status">{message[lang]}</p>;
+  return <p role="status" lang={lang}>{message[lang]}</p>;
 }
 
 export function RevisionCentre(props: StudyProps) {
@@ -39,7 +39,7 @@ export function RevisionCentre(props: StudyProps) {
   }
   return <>
     <Picker {...props}/>
-    <article className="myra-board" key={lesson.title.en}>
+    <article lang={lang} className="myra-board" key={lesson.title.en}>
       <h2>{lesson.title[lang]}</h2>
       <p className="myra-goal">{lesson.objective[lang]}</p>
       <details open>
