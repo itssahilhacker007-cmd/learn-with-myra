@@ -123,3 +123,54 @@ test('simultaneous instances have unique headings, gradients and local reference
   for (const id of ids) assert.ok(html.includes('aria-labelledby="'+id+'"') || html.includes('url(#'+id+')'));
   assert.match(html,/Back to topic.*विषयाकडे परत जा/s);
 });
+
+const sparse = Object.freeze(new Array<typeof sampleLesson.explanation[number]>(2));
+const partial = Object.freeze([sampleLesson.explanation[0],, sampleLesson.explanation[1]]);
+const ready = (lesson: typeof sampleLesson) => displayCondition({ condition:'ready', lesson });
+
+test('R01 frozen sparse and empty explanations normalize to empty', () => {
+  for (const explanation of [sparse, []]) assert.equal(ready({...sampleLesson, explanation}), 'empty');
+});
+
+test('R02 every explanation position requires a bilingual paragraph', () => {
+  for (const explanation of [partial, [pair('Light',' ')]]) {
+    assert.equal(ready({...sampleLesson, explanation}), 'empty');
+  }
+});
+
+test('R03 incomplete points cannot produce a list', () => {
+  for (const points of [partial, sparse, [pair('', 'प्रकाश')]]) {
+    const lesson = {...sampleLesson, points};
+    assert.equal(ready(lesson), 'empty');
+    assert.doesNotMatch(renderToStaticMarkup(<ClassroomPresentation condition="ready" lesson={lesson}/>), /<ul|<li>/);
+  }
+});
+
+test('R04 invalid material hides the board and dependent panels', () => {
+  for (const lesson of [{...sampleLesson, explanation:sparse}, {...sampleLesson, points:partial}]) {
+    const html = renderToStaticMarkup(<ClassroomPresentation condition="ready" lesson={lesson}/>);
+    assert.match(html,/no material to display/);
+    assert.doesNotMatch(html,/<article|Lesson views|How does a shadow|Think about it/);
+  }
+});
+
+test('R05 invalid material cannot publish panel changes', () => {
+  for (const lesson of [{...sampleLesson, explanation:partial}, {...sampleLesson, points:sparse}]) {
+    const binding = { lesson, condition:'ready', lang:'en', panel:'explanation' } as const;
+    const act = displayControls(binding, {current:binding}, () => assert.fail('published invalid selection'));
+    for (const panel of ['example','alternative','question'] as const) assert.equal(act('view',panel),false);
+  }
+});
+
+test('R06 dense bilingual material preserves language, views and optional points', () => {
+  for (const lang of ['en','mr'] as const) {
+    for (const points of [sampleLesson.points, [], undefined]) {
+      const lesson = {...sampleLesson, points};
+      assert.equal(ready(lesson),'ready');
+      const html = renderToStaticMarkup(<ClassroomPresentation condition="ready" initialLanguage={lang} lesson={lesson}/>);
+      for (const text of [...lesson.explanation, ...(points ?? [])]) assert.ok(html.includes(text[lang]));
+      assert.equal(html.includes('<ul>'),!!points?.length);
+      assert.match(html,lang === 'en' ? /Think about it/ : /विचार करा/);
+    }
+  }
+});

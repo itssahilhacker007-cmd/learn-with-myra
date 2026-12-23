@@ -21,13 +21,20 @@ function bilingual(value?: Text) {
     typeof value.mr === 'string' && !!value.mr.trim();
 }
 
+function denseBilingual(values: readonly Text[]) {
+  if (!Array.isArray(values)) return false;
+  for (let i = 0; i < values.length; i++) {
+    if (!Object.hasOwn(values, i) || !bilingual(values[i])) return false;
+  }
+  return true;
+}
+
 export function displayCondition({ condition, lesson }: Props): Condition {
   if (typeof condition !== 'string' || !Object.hasOwn(messages,condition)) return 'terminal';
   if (condition !== 'ready') return condition;
-  if (!lesson || !Array.isArray(lesson.explanation) || !lesson.explanation.length) return 'empty';
+  if (!lesson || !denseBilingual(lesson.explanation) || lesson.explanation.length === 0) return 'empty';
   if (![lesson.subject,lesson.chapter,lesson.title,lesson.objective].every(bilingual) ||
-    !lesson.explanation.every(bilingual) || (lesson.points !== undefined &&
-      (!Array.isArray(lesson.points) || !lesson.points.every(bilingual))) ||
+    (lesson.points !== undefined && !denseBilingual(lesson.points)) ||
     (lesson.concept !== undefined && !bilingual(lesson.concept))) return 'empty';
   return 'ready';
 }
