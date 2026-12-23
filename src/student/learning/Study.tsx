@@ -2,7 +2,7 @@ import React from 'react';
 import { messages, pair, words, type Language } from '../classroom/presentation/presentationContent';
 import { displayCondition } from '../classroom/presentation/ClassroomPresentation';
 import { LessonMedia } from '../classroom/presentation/LessonMedia';
-import { material, select, subjects, type Selection, type Availability } from './study';
+import { material, select, subjects, type Selection, type Availability } from './topics';
 
 export type StudyProps = {
   lang: Language; selection: Selection; change: (next: Selection) => void; availability: Availability;
