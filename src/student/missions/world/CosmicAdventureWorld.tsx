@@ -1,7 +1,7 @@
 import React, { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { CosmicWorldMap } from './CosmicWorldMap';
 import { copy, type Destination, type Language } from './cosmicWorldContent';
-import type { CosmicWorld, WorldView } from './cosmicWorldState';
+import { MissionOutlet, type CosmicWorld, type WorldView } from './cosmicWorldState';
 
 type Binding = Readonly<{ world: CosmicWorld; view: WorldView }>;
 export function worldHandlers(binding: Binding, committed: React.RefObject<Binding | null>) {
@@ -31,10 +31,10 @@ export function CosmicAdventureWorld({ world }: { world: CosmicWorld }) {
     if (world.snapshot().active) world.dispose();
   }, [world]);
   useLayoutEffect(() => {
-    if (active) root.current?.querySelector<HTMLElement>('.cosmic-return')?.focus();
-    else if (focus) root.current?.querySelector<HTMLButtonElement>('[data-stop="'+focus+'"]')?.focus();
+    if (focus) root.current?.querySelector<HTMLButtonElement>('[data-stop="'+focus+'"]')?.focus();
   }, [active,focus]);
-  return <section className="cosmic-world" lang={lang} ref={root} aria-labelledby={title}>
+  const focusReturn = React.useCallback((node: HTMLParagraphElement | null) => node?.focus(), []);
+  const header = <>
     <header className="cosmic-header">
       <h1 id={title}>{copy.title[lang]}</h1>
       {mode !== 'closed' && <div role="group" aria-label={copy.language[lang]}>
@@ -45,11 +45,14 @@ export function CosmicAdventureWorld({ world }: { world: CosmicWorld }) {
       </div>}
     </header>
     <p className="cosmic-notice">{copy.notice[lang]}</p>
+  </>;
+  if (active) return <MissionOutlet world={world} view={view} title={title}>
+    {header}
+    <p className="cosmic-return" ref={focusReturn} tabIndex={-1}>{copy.back[lang]}</p>
+  </MissionOutlet>;
+  return <section className="cosmic-world" lang={lang} ref={root} aria-labelledby={title}>
+    {header}
     {mode === 'map' && <CosmicWorldMap lang={lang} enter={actions.enter}/>}
-    {active && <>
-      <p className="cosmic-return" tabIndex={-1}>{copy.back[lang]}</p>
-      <world.Mission view={view}/>
-    </>}
     {(mode === 'closed' || mode === 'unavailable') && <p role="status">{copy[mode][lang]}</p>}
   </section>;
 }

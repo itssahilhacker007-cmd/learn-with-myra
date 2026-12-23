@@ -1,4 +1,5 @@
 import React from 'react';
+import ReactDOM, { type Root } from 'react-dom/client';
 import { CosmicMissionHost } from './CosmicMissionHost';
 import { destination, type Destination, type Language } from './cosmicWorldContent';
 import { openDemo, type Demo } from './cosmicWorldSession';
@@ -13,7 +14,7 @@ export type WorldView = Readonly<{
 }>;
 export type Operation = ['enter', Destination] | ['language', Language];
 
-export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Language = 'en') {
+function createState(fixture?: typeof syntheticDemo, language: Language = 'en') {
   const valid = fixture === syntheticDemo && (language === 'en' || language === 'mr');
   let current: WorldView = Object.freeze({
     mode: valid ? 'map' : 'unavailable', active: null, focus: null, lang: language === 'mr' ? 'mr' : 'en',
@@ -63,23 +64,10 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
     if (current === next) notify();
   }
 
-  // Stable component per world. Only the committed host passes this private
-  // continuation down to MissionShell. No snapshot or public operation carries it.
-  function Mission({ view }: { view: WorldView }) {
-    let committed = false;
-    React.useLayoutEffect(() => {
-      committed = true;
-      return () => { committed = false; };
-    });
-    if (view !== current || !current.active) return null;
-    const demo = current.active;
-    function onExit() {
-      if (!committed || busy || notifying || current !== view || current.active !== demo ||
-        demo.owner.snapshot().phase !== 'disposed') return;
-      committed = false;
-      leave('map');
-    }
-    return React.createElement(CosmicMissionHost, { demo, lang: view.lang, onExit });
+  function returned(view: WorldView, demo: Demo) {
+    if (busy || notifying || current !== view || current.active !== demo ||
+      demo.owner.snapshot().phase !== 'disposed') return;
+    leave('map');
   }
 
   function apply(expected: WorldView, bound: () => boolean, ...args: Operation) {
@@ -130,7 +118,7 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
   }
 
   return Object.freeze({
-    snapshot: () => current, apply, Mission,
+    snapshot: () => current, apply, returned,
     revoke: () => leave('unavailable'), dispose: () => leave('closed'),
     subscribe(notify: () => void) {
       const entry = { notify };
@@ -140,4 +128,81 @@ export function createCosmicWorld(fixture?: typeof syntheticDemo, language: Lang
   });
 }
 
-export type CosmicWorld = ReturnType<typeof createCosmicWorld>;
+// The public controller never returns an element, renderer or exit callback.
+// Only this class can read the per-instance continuation.
+class Controller {
+  #returned: ReturnType<typeof createState>['returned'];
+  readonly snapshot;
+  readonly apply;
+  readonly revoke;
+  readonly dispose;
+  readonly subscribe;
+
+  constructor(fixture?: typeof syntheticDemo, language?: Language) {
+    const state = createState(fixture,language);
+    this.#returned = state.returned;
+    this.snapshot = state.snapshot;
+    this.apply = state.apply;
+    this.revoke = state.revoke;
+    this.dispose = state.dispose;
+    this.subscribe = state.subscribe;
+    Object.freeze(this);
+  }
+
+  #slot?: { node: HTMLElement; root: Root; active: boolean };
+
+  #mount(node: HTMLElement, view: WorldView, header: React.ReactNode) {
+    const demo = view.active;
+    if (this.snapshot() !== view || !demo || demo.owner.snapshot().phase === 'disposed') return;
+    // React DOM alone receives the live subtree. Keep its renderer off public
+    // elements, refs and controller operations, including across translations.
+    const previous = this.#slot;
+    if (previous?.active) return;
+    const root = previous?.node === node ? previous.root : createRoot(node);
+    const slot = { node, root, active: true };
+    this.#slot = slot;
+    const onExit = () => {
+      if (this.#slot !== slot || !slot.active) return;
+      slot.active = false;
+      this.#returned(view,demo);
+    };
+    root.render(React.createElement(React.Fragment, null, header,
+      React.createElement(CosmicMissionHost, {demo,lang:view.lang,onExit})));
+    return () => {
+      slot.active = false;
+      // Revoke immediately. Unmount outside React's commit unless a translation
+      // or Strict Mode effect replay has already reclaimed this renderer.
+      queueMicrotask(() => {
+        if (this.#slot !== slot && this.#slot?.root === root) return;
+        if (this.#slot === slot) this.#slot = undefined;
+        root.unmount();
+      });
+    };
+  }
+
+  static MissionOutlet({ world, view, title, children }: {
+    world: Controller; view: WorldView; title: string; children?: React.ReactNode;
+  }) {
+    const target = React.useRef<HTMLElement>(null);
+    const client = React.useSyncExternalStore(noSubscription,clientRender,serverRender);
+    React.useLayoutEffect(() => {
+      if (client && target.current) return world.#mount(target.current,view,children);
+    }, [client,world,view,children]);
+    const section = {ref:target,className:'cosmic-world',lang:view.lang,'aria-labelledby':title};
+    if (client) return React.createElement('section',section);
+    // Static output can describe a mission but cannot delegate a live Exit.
+    return React.createElement('section',section,children,view.active &&
+      React.createElement(CosmicMissionHost,{demo:view.active,lang:view.lang,onExit:inert}));
+  }
+}
+
+const createRoot = ReactDOM.createRoot;
+const inert = () => {};
+const noSubscription = () => inert;
+const clientRender = () => true;
+const serverRender = () => false;
+export const MissionOutlet = Controller.MissionOutlet;
+export type CosmicWorld = Controller;
+export function createCosmicWorld(fixture?: typeof syntheticDemo, language?: Language) {
+  return new Controller(fixture,language);
+}

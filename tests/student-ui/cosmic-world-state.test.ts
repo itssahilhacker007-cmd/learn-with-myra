@@ -43,6 +43,32 @@ test('exact view, committed authority, no duplicate entry or early departure', (
   assert.equal(w.snapshot().active,null);
 });
 
+test('controller, active view and session expose only their documented operations', () => {
+  const world = createCosmicWorld(syntheticDemo);
+  assert.deepEqual(Reflect.ownKeys(world).sort(),['apply','dispose','revoke','snapshot','subscribe']);
+  assert.deepEqual(Reflect.ownKeys(Object.getPrototypeOf(world)),['constructor']);
+  for (const id of ['sky','light','solar','planets','moon','asteroids','satellite','classification','preview'] as const) {
+    const w = createCosmicWorld(syntheticDemo);
+    assert.ok(w.apply(w.snapshot(),() => true,'enter',id));
+    const view = w.snapshot(), demo = view.active!;
+    assert.deepEqual(Reflect.ownKeys(view).sort(),['active','focus','lang','mode']);
+    assert.deepEqual(Reflect.ownKeys(demo).sort(),id === 'solar' ?
+      ['guidance','id','owner','release','session'] : ['id','owner','release','session']);
+    assert.deepEqual(Reflect.ownKeys(demo.owner).sort(),['act','dispose','invalidate','snapshot','subscribe']);
+    assert.equal(demo.session.owner,demo.owner);
+    for (const object of [w,view,demo,demo.owner,demo.session,...(demo.id === 'solar' ? [demo.guidance] : [])]) {
+      for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(object))) {
+        assert.equal(descriptor.get,undefined);
+        if (typeof descriptor.value === 'function') {
+          assert.ok(['apply','dispose','revoke','snapshot','subscribe','release','act','invalidate','available']
+            .some(key => Reflect.get(object,key) === descriptor.value));
+        }
+      }
+    }
+    w.dispose();
+  }
+});
+
 test('direct disposal cannot become an authorized return before orphan retirement', async () => {
   const w = setup();
   w.act('enter','moon');

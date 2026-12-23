@@ -1,9 +1,10 @@
 import React from 'react';
+import client from 'react-dom/client';
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CosmicAdventureWorld, worldHandlers } from '../../src/student/missions/world/CosmicAdventureWorld';
-import { createCosmicWorld, syntheticDemo, type CosmicWorld, type Operation } from '../../src/student/missions/world/cosmicWorldState';
+import type { CosmicWorld, Operation } from '../../src/student/missions/world/cosmicWorldState';
+import { CosmicMissionHost } from '../../src/student/missions/world/CosmicMissionHost';
 import { copy, destinations } from '../../src/student/missions/world/cosmicWorldContent';
 import { missionHandlers } from '../../src/student/missions/MissionShell';
 import { observatoryPresentation } from '../../src/student/missions/observatory/NightSkyObservatory';
@@ -16,6 +17,22 @@ import { satellitePresentation } from '../../src/student/missions/satellite/Sate
 import { classificationPresentation } from '../../src/student/missions/classification/CosmicClassification';
 import { challengeControls, challengePresentation } from '../../src/student/missions/challenge/FinalChallenge';
 
+// Substitute only the renderer at module load. Never supply a return operation.
+type Host = React.ReactElement<React.ComponentProps<typeof CosmicMissionHost>>;
+const rendered = new WeakMap<object,Host>();
+const renderer = mock.method(client,'createRoot',(node: object) => ({
+  render(element: React.ReactElement<{children:[unknown,Host]}>) {
+    rendered.set(node,element.props.children[1]);
+  },
+  unmount() { rendered.delete(node); },
+}));
+const state =
+  await import('../../src/student/missions/world/cosmicWorldState').finally(() => renderer.mock.restore());
+const { createCosmicWorld, MissionOutlet } = state;
+const syntheticDemo: typeof state.syntheticDemo = state.syntheticDemo;
+const { CosmicAdventureWorld, worldHandlers } = await import('../../src/student/missions/world/CosmicAdventureWorld');
+const mounted = new WeakMap<CosmicWorld,() => void>();
+
 // Simulate committed bindings. No mount or browser execution.
 function binding(world: CosmicWorld) {
   const props = { world, view:world.snapshot() };
@@ -23,19 +40,40 @@ function binding(world: CosmicWorld) {
   return { props, committed, ...worldHandlers(props,committed) };
 }
 
+// Simulate React hook registration and the DOM renderer separately. The public
+// render result is inspected independently of the element delivered to React DOM.
+function outlet(world: CosmicWorld, browser: boolean, node = {}) {
+  let commit: React.EffectCallback | undefined;
+  const refs = mock.method(React,'useRef',() => ({current:null}));
+  const env = mock.method(React,'useSyncExternalStore',() => browser);
+  const hook = mock.method(React,'useLayoutEffect',(effect: React.EffectCallback) => { commit = effect; });
+  try {
+    const result = MissionOutlet({world,view:world.snapshot(),title:'test-title'});
+    assert.ok(commit);
+    const props = result.props as { ref: {current: unknown}; children: React.ReactNode };
+    props.ref.current = node;
+    if (browser) mounted.get(world)?.();
+    const cleanup = commit();
+    function unbind() {
+      if (!props.ref.current) return;
+      props.ref.current = null;
+      if (cleanup) cleanup();
+    }
+    if (browser) mounted.set(world,unbind);
+    return { result, host:rendered.get(node), unbind };
+  } finally {
+    hook.mock.restore();
+    env.mock.restore();
+    refs.mock.restore();
+  }
+}
+
 function shell(world: CosmicWorld) {
   const demo = world.snapshot().active!;
-  // Capture the production layout effect and simulate its commit. Only the
-  // actual missionHandlers.exit below invokes the host's continuation.
-  let commit: React.EffectCallback | undefined;
-  const hook = mock.method(React,'useLayoutEffect',(effect: React.EffectCallback) => { commit = effect; });
-  const host = (() => {
-    try { return world.Mission({view:world.snapshot()}); }
-    finally { hook.mock.restore(); }
-  })();
-  assert.ok(host && commit);
+  const {host,unbind} = outlet(world,true);
+  assert.ok(host);
+  assert.equal(host.type,CosmicMissionHost);
   assert.equal(host.props.demo,demo);
-  const cleanup = commit();
   const shared = {lang:host.props.lang,onExit:host.props.onExit};
   const props = (() => {
     switch (demo.id) {
@@ -52,7 +90,7 @@ function shell(world: CosmicWorld) {
   })();
   assert.equal(props.owner,demo.owner);
   const committed: {current:typeof props | null} = {current:props};
-  return { committed, unbind: () => { if (cleanup) cleanup(); },
+  return { committed, unbind,
     ...missionHandlers(props,demo.owner.snapshot(),committed) };
 }
 
@@ -152,6 +190,63 @@ test('unmount, replacement and stale departure cannot affect a later world or mi
   a.dispose();
 });
 
+test('public host results cannot turn direct disposal or interrupted Exit into a return', async () => {
+  for (const interrupt of [false,true]) {
+    const w = createCosmicWorld(syntheticDemo);
+    binding(w).enter('moon');
+    const view = w.snapshot();
+    const server = outlet(w,false);
+    assert.equal(server.host,undefined);
+    const child = React.Children.toArray(server.result.props.children)[0];
+    assert.ok(React.isValidElement<React.ComponentProps<typeof CosmicMissionHost>>(child));
+    assert.equal(child.type,CosmicMissionHost);
+    const retained = child.props.onExit;
+    const live = outlet(w,true);
+    assert.deepEqual(Reflect.ownKeys(live.result.props).sort(),['aria-labelledby','className','lang','ref']);
+    assert.equal(live.result.props.children,undefined);
+    assert.notEqual(retained,live.host!.props.onExit);
+    const action = shell(w);
+    const supplied = () => {};
+    const adapter = CosmicMissionHost({demo:view.active!,lang:view.lang,onExit:supplied});
+    assert.equal(adapter.props.onExit,supplied);
+    if (interrupt) {
+      view.active!.owner.subscribe(() => { action.committed.current = null; });
+      action.exit();
+    } else view.active!.owner.dispose();
+    assert.equal(view.active!.owner.snapshot().phase,'disposed');
+    retained();
+    live.host!.props.onExit(); // previous, already unbound render
+    adapter.props.onExit();
+    action.exit();
+    assert.equal(w.apply(view,() => true,...['depart'] as unknown as Operation),false);
+    assert.equal(w.snapshot(),view);
+    await Promise.resolve();
+    assert.equal(w.snapshot().mode,'unavailable');
+    assert.equal(w.snapshot().active,null);
+    live.unbind();
+  }
+});
+
+test('translation retires old render authority without unmounting the current renderer', async () => {
+  const w = createCosmicWorld(syntheticDemo), node = {};
+  binding(w).enter('moon');
+  const old = outlet(w,true,node);
+  const demo = w.snapshot().active!;
+  assert.ok(binding(w).language('mr'));
+  const fresh = outlet(w,true,node);
+  await Promise.resolve();
+  assert.equal(rendered.get(node),fresh.host);
+  assert.equal(fresh.host!.props.demo,demo);
+  assert.equal(fresh.host!.props.lang,'mr');
+  demo.owner.dispose();
+  old.host!.props.onExit();
+  assert.equal(w.snapshot().mode,'mission');
+  fresh.unbind();
+  await Promise.resolve();
+  assert.equal(rendered.has(node),false);
+  assert.equal(w.snapshot().mode,'unavailable');
+});
+
 test('interrupted Exit retires an orphan without bypassing the shell or touching fresh entries', async () => {
   const w = createCosmicWorld(syntheticDemo);
   binding(w).enter('moon');
@@ -165,23 +260,32 @@ test('interrupted Exit retires an orphan without bypassing the shell or touching
   await Promise.resolve();
   assert.equal(w.snapshot().mode,'unavailable');
   assert.equal(w.snapshot().active,null);
-  const fresh = createCosmicWorld(syntheticDemo);
-  binding(fresh).enter('moon');
-  let returns = 0;
-  fresh.subscribe(() => { if (fresh.snapshot().mode === 'map') returns++; });
-  const original = shell(fresh);
-  original.exit();
-  const map = fresh.snapshot();
-  assert.equal(map.mode,'map');
-  original.exit();
-  assert.equal(fresh.snapshot(),map);
-  assert.ok(binding(fresh).enter('moon'));
-  const current = fresh.snapshot();
-  original.exit();
-  assert.equal(returns,1);
-  await Promise.resolve();
-  assert.equal(fresh.snapshot(),current);
-  fresh.dispose();
+});
+
+test('exactly one return and queued cleanup isolation for same and different destinations', async () => {
+  for (const id of ['moon','preview'] as const) {
+    const fresh = createCosmicWorld(syntheticDemo);
+    binding(fresh).enter('moon');
+    let returns = 0;
+    fresh.subscribe(() => { if (fresh.snapshot().mode === 'map') returns++; });
+    const original = shell(fresh);
+    original.exit();
+    const map = fresh.snapshot();
+    assert.equal(map.mode,'map');
+    original.exit();
+    assert.equal(fresh.snapshot(),map);
+    assert.ok(binding(fresh).enter(id));
+    const current = fresh.snapshot();
+    original.exit();
+    assert.equal(returns,1);
+    await Promise.resolve();
+    assert.equal(fresh.snapshot(),current);
+    assert.equal(fresh.snapshot().active,current.active);
+    assert.equal(current.active!.id,id);
+    shell(fresh).perform('enter');
+    assert.equal(current.active!.owner.snapshot().phase,'active');
+    fresh.dispose();
+  }
 });
 
 test('world host unbinding or a superseded view suppresses return even with a live shell binding', async () => {

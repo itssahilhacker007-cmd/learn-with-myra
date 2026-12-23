@@ -103,7 +103,7 @@ test('preview choices survive translation and clear on direct disposal without g
   const old = controls();
   const view = w.snapshot();
   owner.dispose();
-  assert.equal(w.apply(view,() => true,...['depart'] as never),false);
+  assert.equal(Reflect.apply(w.apply,w,[view,() => true,'depart']),false);
   assert.equal(w.snapshot(),view);
   assert.deepEqual(session.snapshot(),first);
   assert.equal(old('edit'),false);
