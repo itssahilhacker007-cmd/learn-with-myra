@@ -104,3 +104,12 @@
   .myra-class-preview * { transition: none; animation: none; }
   .myra-class-preview progress { display: none; }
 }
+.myra-class-preview .myra-steps { display: grid; gap: .875rem; }
+.myra-class-preview summary {
+  cursor: pointer;
+  color: #12665C;
+  font-weight: 700;
+  padding-block: .5rem;
+}
+.myra-class-preview summary:focus-visible { outline: 3px solid #94430c; }
+.myra-class-preview .myra-steps ol { padding-inline-start: 1.6rem; }
