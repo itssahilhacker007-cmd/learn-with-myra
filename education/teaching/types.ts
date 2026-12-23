@@ -13,6 +13,9 @@ export type TeachingPurpose = 'introduce' | 'explain' | 'example' | 'steps' | 'h
 export interface TeachingRequest {
   /** This entire object is assembled and authorized by the backend, never taken as a student DTO. */
   purpose: TeachingPurpose;
+  /** Private instruction-only context. Never a wire field or learner history. */
+  guided?: { move: 'direct' | 'reason' | 'bounds' | 'recap' | 'predict' | 'meaning';
+    currentMaterial?: string; previousExplanation?: string };
   conceptId?: ConceptId;
   objectiveId?: ObjectiveId;
   studentMessage: string;

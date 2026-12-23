@@ -112,6 +112,46 @@ export function practiceQuestion(e: Environment, objective: ObjectiveId, aligned
     exposures.some(r => r.objective_key === '*' && r.family_key === 'unknown'))[0]?.id;
 }
 
+// Whole utterances only. These forms select a delivery preference, never a grade.
+const forms = {
+  pause: ['i need a break','can we pause','pause','stop for now','मला थोडा वेळ हवा आहे','thamba'],
+  simpler: ['i did not understand',"i didn't understand",'i do not understand',"i don't understand",
+    'explain again','can you make it easier','make it easier','this is difficult','you are explaining too fast',
+    'slow down','please slow down','mala samajla nahi','mala samajala nahi','mala ha part samajla nahi',
+    'punha explain kara','punha samjavun sanga','thoda easy sang','थोडं सोपं सांग','मला समजले नाही',
+    'मला समजलं नाही','पुन्हा सांगा','पुन्हा समजावून सांग','पुन्हा explain करा'],
+  example: ['another example','give another example','give me another example','ajun ek example dya','आणखी एक उदाहरण द्या'],
+  change: ['i am bored',"i'm bored",'can we do something different','मला कंटाळा आला आहे'],
+  observe: ['i already know this','मला हे आधीच माहीत आहे','let me try','ask me a question'],
+  recap: ['quick recap','can we recap','summarize this','थोडक्यात सांग'],
+  predict: ['what happens next','can i predict','पुढे काय होते'],
+  meaning: ['what does that mean','what does this mean','याचा अर्थ काय'],
+  bounds: ['is that always true','is this always true','हे नेहमी खरे असते का'],
+  reason: ['why','how','why does it happen','why is that','how does it happen','he kasa hota','he kase hote',
+    'why asa hota','का','कसे','कसं','हे कसे होते','हे कसं होतं','असं का होतं'],
+} as const;
+export type ConversationMove = keyof typeof forms;
+const moves = new Map<string, ConversationMove>();
+for (const key of Object.keys(forms) as ConversationMove[]) {
+  for (const phrase of forms[key]) moves.set(phrase, key);
+}
+
+function normalize(text: string) {
+  return text.normalize('NFKC').toLowerCase().replace(/’/gu,"'").replace(/\s+/gu,' ').trim();
+}
+
+export function conversationMove(text: string) {
+  return moves.get(normalize(text).replace(/[?!.।]+$/u,'').trim().replace(/^please | please$/gu,''));
+}
+
+// In the model lesson a turn is described, but no cause of rotation is established.
+// A lexical match does not establish a cause. Leave causal extensions uncommitted.
+export function asksForRotationCause(text: string) {
+  const value = normalize(text);
+  return /\b(?:why|what makes|what causes|how come)\b/u.test(value)
+    && /\b(?:turn(?:s|ing)?|spin(?:s|ning)?|rotat(?:e|es|ing|ion))\b/u.test(value);
+}
+
 // Only complete, short requests can inherit the current lesson without a subject word.
 // These are conversation forms, never evidence of understanding or a topic classifier.
 const followUp = /^(?:(?:please )?(?:why|how|again|what changes|what moves|how does (?:it|that|this) (?:happen|work)|why is that|another example|(?:can you |could you )?(?:explain|clarify|show me)(?: this| that| it)?(?: again| more simply)?)(?: please)?|का|कसे|कसं|हे कसे होते|हे कसं होतं|काय हलते|काय हलतं|पुन्हा समजावून सांग|पुन्हा सांगा|पुन्हा explain करा)$/u;
@@ -130,14 +170,16 @@ const wordGroups = [
   'mark marks marked spot dot खूण खुणेवर खुण',
   'light lights lit bright shines shine उजळते उजळलेली प्रकाश',
   'turn turns turning spin spins spinning rotate rotates rotation फिरते फिरतो फिरवले फिरवलं',
-  'ball globe चेंडू गोल', 'fixed stationary स्थिर', 'side बाजू', 'moon चंद्र',
+  'ball globe चेंडू गोल गोळा', 'face faces facing', 'fixed stationary स्थिर', 'side बाजू', 'moon चंद्र',
 ].map(group => group.split(' '));
 const terms = new Map(wordGroups.flatMap(group => group.map(word => [word, group[0]] as const)));
 const term = (word: string) => terms.get(word) ?? word;
 
 export function doubtScope(text: string, evidence: readonly string[]) {
-  const normalized = text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+  const normalized = normalize(text);
   if (obviousUnsafeOrOverride(normalized) || obviousPromptInjection(normalized)) return 'unsafe';
+  const move = conversationMove(normalized);
+  if (move && evidence.some(text => text.trim())) return 'in_scope';
   const words = normalized.match(/[a-z0-9]+|[\u0900-\u0963\u0966-\u097f]+/gu) ?? [];
   // Never authorize a truncated prefix or silently discard a second request.
   if (!words.length || words.length > CURRICULUM_LIMITS.lexicalTokens
@@ -145,9 +187,11 @@ export function doubtScope(text: string, evidence: readonly string[]) {
     || /[?!.।]\s*[a-z0-9\u0900-\u0963]/u.test(normalized)) return 'ambiguous';
   const anchors = new Set(evidence.flatMap(record => lexicalTokens(record))
     .filter(word => !framing.has(word)).map(term));
-  const subjects = words.filter(word => !framing.has(word));
+  if (/\b(?:and|or|also|then)\b|(?:आणि|किंवा)|,/u.test(normalized)) return 'ambiguous';
+  const subjects = words.filter(word => !framing.has(word) && !(word === 'makes' && normalized.startsWith('what makes ')));
   if (anchors.size && (followUp.test(words.join(' ')) ||
-    (subjects.length && subjects.every(word => anchors.has(term(word)))))) return 'in_scope';
+    (subjects.length && subjects.every(word => anchors.has(term(word)))
+      && !/\b(?:why|what|how|where|when|which)\b.*\b(?:why|what|how|where|which|when (?:does|is|can))\b/u.test(normalized)))) return 'in_scope';
 
   // These cues choose a redirect instead of clarification. Neither path can generate.
   if (/\b(?:won|winner|match|score|cricket|football|movie|film|celebrity|song|actor|actress|weather|news)\b|सामना|क्रिकेट|चित्रपट|जिंकले|जिंकला/u.test(normalized)) {
