@@ -113,3 +113,15 @@
 }
 .myra-class-preview summary:focus-visible { outline: 3px solid #94430c; }
 .myra-class-preview .myra-steps ol { padding-inline-start: 1.6rem; }
+.myra-class-preview .myra-voice {
+  border-block-start: 1px solid #bfd4cf;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+}
+.myra-class-preview .myra-voice button { margin-block-start: .625rem; }
+.myra-class-preview .myra-voice button:disabled {
+  cursor: default;
+  background: #e3ebe9;
+  color: #465764;
+  border-color: #708482;
+}
