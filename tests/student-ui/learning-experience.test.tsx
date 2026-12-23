@@ -7,17 +7,43 @@ import { RevisionCentre } from '../../src/student/learning/Study';
 import { ExamPreparation, updateDraft } from '../../src/student/learning/ExamPreparation';
 import { ProgressPresentation } from '../../src/student/learning/ProgressPresentation';
 import { first, material, select, subjects } from '../../src/student/learning/topics';
-import { pair } from '../../src/student/classroom/presentation/presentationContent';
+import { ClassroomPresentation } from '../../src/student/classroom/presentation/ClassroomPresentation';
+import { pair, sampleLesson } from '../../src/student/classroom/presentation/presentationContent';
 import type { ProgressState } from '../../src/student/progress/progressState';
 
 test('changing subject or chapter clears dependent selections', () => {
-  const moon = select(first,'chapter',1);
-  const math = select(moon,'subject',1);
-  assert.deepEqual(math,{subject:1,chapter:0,topic:0});
-  const half = select(math,'topic',1);
-  assert.equal(material(half)?.title.en,'One half');
-  assert.deepEqual(select(half,'subject',0),first);
+  const moon = select(first,'topic',1);
+  assert.equal(material(moon)?.title.en,'The Moon and Earth');
+  const motion = select(moon,'chapter',1);
+  assert.deepEqual(motion,{subject:0,chapter:1,topic:0});
+  const past = select(motion,'subject',1);
+  assert.deepEqual(past,{subject:1,chapter:0,topic:0});
+  assert.equal(material(past)?.chapter.en,'What is History?');
+  assert.deepEqual(select(past,'subject',0),first);
   assert.equal(select(first,'topic',-1),first);
+});
+
+const outsideScope = /Mathematics|fractions?|One half|गणित|अपूर्णांक|Light and shadows|प्रकाश आणि सावल्या|myra-ray/i;
+
+test('Grade 5 catalogue follows the two textbook contents pages in order', () => {
+  const catalogue = subjects.map(group => group.map(chapter => chapter[0].chapter.en));
+  assert.deepEqual(catalogue,[
+    ['Our Earth and Our Solar System','Motions of the Earth'],
+    ['What is History?','History and the Concept of ‘Time’'],
+  ]);
+  const labels = [pair('Science','विज्ञान'),pair('History','इतिहास')];
+  for (const lang of ['en','mr'] as const) {
+    const home = render(<StudentDashboard initialLanguage={lang}/>);
+    assert.doesNotMatch(home,outsideScope);
+    subjects.forEach((group,i) => group.forEach(chapter => chapter.forEach(lesson => {
+      assert.deepEqual(lesson.subject,labels[i]);
+      assert.equal(lesson.chapter,chapter[0].chapter);
+      assert.ok(home.includes(lesson.chapter[lang]));
+      assert.ok(home.includes(lesson.subject[lang]));
+      assert.notEqual(lesson,sampleLesson);
+      assert.equal(lesson.illustration,undefined);
+    })));
+  }
 });
 
 test('each sample has bilingual notes and practice with no submission path', () => {
@@ -29,6 +55,13 @@ test('each sample has bilingual notes and practice with no submission path', () 
       assert.match(notes,/<details/);
       const practice = render(<ExamPreparation {...props}/>);
       assert.match(practice,lang === 'en' ? /Ungraded practice/ : /गुण न देणारा सराव/);
+      const board = render(<ClassroomPresentation condition="ready" lesson={lesson} initialLanguage={lang} sampleTeacher/>);
+      for (const html of [board,notes,practice]) {
+        assert.ok(html.includes(lesson.chapter[lang]));
+        assert.ok(html.includes(lesson.subject[lang]));
+        assert.doesNotMatch(html,outsideScope);
+      }
+      assert.match(practice,lang === 'en' ? /Draft questions awaiting approval/ : /प्रश्नांना अद्याप मान्यता/);
       assert.equal(practice.match(/type="radio"/g)?.length,2);
       assert.doesNotMatch(practice,/<form|type="submit"|correct|score|questionIssueId/i);
     }

@@ -21,6 +21,8 @@ const pages = {
 const shortcuts = [
   ['revision',BookOpen], ['practice',ClipboardList], ['classroom',Presentation], ['cosmic',Orbit], ['progress',ChartColumn],
 ] as const;
+const draft = pair('Grade 5 · Ungraded textbook preview · Draft notes and translations awaiting approval',
+  'इयत्ता पाचवी · गुण न देणारा नमुना · टिपणे आणि भाषांतर यांना अद्याप मान्यता मिळालेली नाही');
 const dashboard = pair('Dashboard','मुख्य पान');
 
 type BarProps = { page: Page; lang: Language; ready: boolean; go: (target: Travel) => void };
@@ -98,7 +100,7 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
   if (page === 'cosmic') return <Adventure {...bar} restore={route.restore}/>;
   return <main className="study-shell" ref={root} tabIndex={-1} lang={lang} aria-label={pages[page][lang]}>
     {page !== 'home' && <Navigation {...bar}/>}
-    {page === 'classroom' && <ClassroomPresentation lesson={lesson} initialLanguage={lang}
+    {page === 'classroom' && <ClassroomPresentation lesson={lesson} initialLanguage={lang} sampleTeacher previewLabel={draft}
       onLanguageChange={code => { if (current.current === binding) setLang(code); }}
       condition={ready ? 'ready' : availability === 'loading' ? 'loading' : availability === 'empty' ? 'empty' : 'recoverable'}/>}
     {page !== 'classroom' && <div className="myra-class-preview myra-learning">
@@ -111,9 +113,15 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
           </div>
         </div>
         <p className="myra-sample">{pair('Sample dashboard · Ungraded · No student records','नमुना पान · गुण नाहीत · विद्यार्थ्यांच्या नोंदी नाहीत')[lang]}</p>
+        <p>{draft[lang]}</p>
         <h1 tabIndex={-1} data-heading="">{pages[page][lang]}</h1>
       </header>
-      {page === 'progress' && <ProgressPresentation lang={lang}/>}
+      {page === 'progress' && <>
+        {ready && lesson && <p className="myra-context">
+          {pair('Preview selection','नमुन्यातील निवड')[lang]} · {lesson.subject[lang]} / {lesson.chapter[lang]}
+        </p>}
+        <ProgressPresentation lang={lang}/>
+      </>}
       {page === 'revision' && <RevisionCentre {...study}/>}
       {page === 'practice' && <ExamPreparation {...study}/>}
       {page === 'home' && <>

@@ -1,26 +1,31 @@
 import React, { useId, useState } from 'react';
 import { pair, type Text } from '../classroom/presentation/presentationContent';
 import { Picker, StudyNotice, type StudyProps } from './Study';
-import { material, subjects } from './topics';
+import { material, solar, moon, motions, evidence, time } from './topics';
 
 // Only prompts and visible choices. No issued questions, answer keys or submission path.
 function question(prompt: Text, ...choices: Text[]) { return { prompt, choices }; }
+// Draft self-checks based on the same passages as the notes, never textbook test items.
 const samples = new Map([
-  [subjects[0][0][0], [
-    question(pair('What blocks the light between the lamp and screen?', 'दिवा आणि पडदा यांच्यामध्ये प्रकाश कोण अडवतो?'),pair('The block','ठोकळा'),pair('The lamp','दिवा')),
-    question(pair('Where does the shadow appear?', 'सावली कुठे दिसते?'),pair('On the lamp','दिव्यावर'),pair('On the screen','पडद्यावर')),
+  [solar, [
+    question(pair('What is the Sun?', 'सूर्य काय आहे?'),pair('A star','तारा'),pair('A planet','ग्रह')),
+    question(pair('What do we call the path of a planet around the Sun?', 'ग्रहाच्या सूर्याभोवती फिरण्याच्या मार्गाला काय म्हणतात?'),pair('Axis','अक्ष'),pair('Orbit','कक्षा')),
   ]],
-  [subjects[0][1][0], [
-    question(pair('Which light reaches the Moon?', 'चंद्रावर कोणता प्रकाश पडतो?'),pair('Sunlight','सूर्यप्रकाश'),pair('Light from a torch at home','घरातील विजेरीचा प्रकाश')),
-    question(pair('What does the Moon do with some sunlight?', 'चंद्र काही सूर्यप्रकाशाचे काय करतो?'),pair('Reflects it','परावर्तित करतो'),pair('Turns it into sound','ध्वनीत बदलतो')),
+  [moon, [
+    question(pair('Which planet does the Moon go around?', 'चंद्र कोणत्या ग्रहाभोवती फिरतो?'),pair('Earth','पृथ्वी'),pair('Mars','मंगळ')),
+    question(pair('Where does the Moon get its light?', 'चंद्राला प्रकाश कुठून मिळतो?'),pair('From itself','स्वतःपासून'),pair('From the Sun','सूर्यापासून')),
   ]],
-  [subjects[1][0][0], [
-    question(pair('What counts all the equal parts?', 'सर्व समान भागांची संख्या कशाने दाखवतात?'),pair('Numerator','अंश'),pair('Denominator','छेद')),
-    question(pair('One of four equal parts is…', 'चार समान भागांपैकी एक भाग म्हणजे…'),pair('One quarter','एक चतुर्थांश'),pair('One half','अर्धा')),
+  [motions, [
+    question(pair('Which motion causes day and night?', 'कोणत्या गतीमुळे दिवस आणि रात्र होतात?'),pair('Rotation','परिवलन'),pair('Revolution','परिभ्रमण')),
+    question(pair('How long does Earth take to go around the Sun once?', 'पृथ्वीला सूर्याभोवती एक फेरी पूर्ण करण्यास किती वेळ लागतो?'),pair('One day','एक दिवस'),pair('One year','एक वर्ष')),
   ]],
-  [subjects[1][0][1], [
-    question(pair('How many halves make one whole?', 'किती अर्धे भाग मिळून एक पूर्ण होते?'),pair('Two','दोन'),pair('Three','तीन')),
-    question(pair('Which split shows halves?', 'कोणत्या विभागणीत अर्धे भाग मिळतात?'),pair('Two unequal parts','दोन असमान भाग'),pair('Two equal parts','दोन समान भाग')),
+  [evidence, [
+    question(pair('What does history study?', 'इतिहासात कशाचा अभ्यास करतात?'),pair('Past events','भूतकाळातील घटना'),pair('Future events','भविष्यातील घटना')),
+    question(pair('What should we do with different accounts of an event?', 'एका घटनेची वेगवेगळी वर्णने मिळाल्यास काय करावे?'),pair('Use only the first','फक्त पहिले वर्णन वापरावे'),pair('Compare the details','तपशिलांची तुलना करावी')),
+  ]],
+  [time, [
+    question(pair('How long is a century?', 'एका शतकात किती वर्षे असतात?'),pair('100 years','१०० वर्षे'),pair('1,000 years','१००० वर्षे')),
+    question(pair('How are events placed on a timeline?', 'कालरेषेवर घटना कशा मांडतात?'),pair('By time','कालक्रमाने'),pair('By name','नावानुसार')),
   ]],
 ]);
 type Questions = ReturnType<typeof question>[];
@@ -83,10 +88,9 @@ export function ExamPreparation(props: StudyProps) {
   if (!lesson || !items?.length) return <StudyNotice {...props}/>;
   return <>
     <p className="myra-goal">{pair(
-      'Ungraded practice. Choose one option or skip, then review. Nothing is submitted. Changing topics or leaving clears choices.',
-      'गुण न देणारा सराव. एक पर्याय निवडा किंवा प्रश्न सोडा. नंतर निवडी तपासा. काहीही पाठवले जात नाही. घटक बदलल्यास किंवा बाहेर पडल्यास निवडी हटतात.')[lang]}</p>
+      'Ungraded practice. Draft questions awaiting approval. Choose one option or skip, then review. Nothing is submitted. Changing topics or leaving clears choices.',
+      'गुण न देणारा सराव. या प्रश्नांना अद्याप मान्यता मिळालेली नाही. एक पर्याय निवडा किंवा प्रश्न सोडा. नंतर निवडी तपासा. काहीही पाठवले जात नाही. घटक बदलल्यास किंवा बाहेर पडल्यास निवडी हटतात.')[lang]}</p>
     {availability === 'ready' && <Picker {...props}/>}
-    {availability === 'ready' && lesson.illustration === 'shadow' && <p>{pair('Imagine a lamp, a block and a screen in a row.', 'दिवा, ठोकळा आणि पडदा एका रांगेत असल्याची कल्पना करा.')[lang]}</p>}
     <div key={lesson.title.en}><PracticePreview availability={availability} items={items} lang={lang}/></div>
   </>;
 }

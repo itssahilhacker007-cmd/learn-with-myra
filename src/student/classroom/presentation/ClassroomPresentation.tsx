@@ -9,6 +9,8 @@ interface Props {
   lesson?: Lesson;
   condition: Condition;
   initialLanguage?: Language;
+  previewLabel?: Text;
+  sampleTeacher?: boolean;
   onLanguageChange?: (lang: Language) => void;
   back?: () => void;
 }
@@ -106,7 +108,7 @@ export function ClassroomPresentation(props: Props) {
           </button>)}
         </div>
       </div>
-      <p className="myra-sample">{words.preview[lang]}</p>
+      <p className="myra-sample">{(props.previewLabel ?? words.preview)[lang]}</p>
       {visible && <p className="myra-context">{visible.subject[lang]} / {visible.chapter[lang]}</p>}
       <h1 id={title} tabIndex={-1} data-heading="">{visible ? visible.title[lang] : words.classroom[lang]}</h1>
     </header>
@@ -129,7 +131,7 @@ export function ClassroomPresentation(props: Props) {
           </>}
         </div>
       </div>
-      <TeacherSpace lang={lang} artwork={visible === sampleLesson ? 'sample' : undefined}
+      <TeacherSpace lang={lang} artwork={visible && (props.sampleTeacher || visible === sampleLesson) ? 'sample' : undefined}
         presentation={condition === 'loading' ? 'preparing' : visible ? 'neutral' : 'unavailable'}>
         <VoicePresentation lang={lang}/>
       </TeacherSpace>
