@@ -125,3 +125,16 @@
   color: #465764;
   border-color: #708482;
 }
+.myra-class-preview .myra-steps button:disabled { opacity: .65; cursor: default; }
+.myra-class-preview .myra-ray strong { color: #81d7ce; }
+@media (prefers-reduced-motion: no-preference) {
+  .myra-class-preview .myra-ray :is([data-rays="playing"],[data-rays="paused"]) path {
+    stroke-dasharray: 310;
+    animation: myra-trace-light 1.8s linear both;
+  }
+  .myra-class-preview .myra-ray [data-rays="paused"] path { animation-play-state: paused; }
+}
+@keyframes myra-trace-light {
+  from { stroke-dashoffset: 310; }
+  to { stroke-dashoffset: 0; }
+}

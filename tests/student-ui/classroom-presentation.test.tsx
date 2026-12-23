@@ -39,11 +39,11 @@ test('Marathi chrome, content, controls and fallbacks stay translated', () => {
 
 test('original diagram has a written equivalent and the teacher and media need no external assets', () => {
   const html = render('ready');
-  assert.match(html,/<figcaption aria-live="polite">A block stops some of the light.*shadow\.<\/figcaption>/);
+  assert.match(html,/<figcaption aria-live="polite" aria-atomic="true">.*Light travels in straight lines.*<\/figcaption>/);
   assert.match(html,/<aside .*MISS\. MYRA.*Sample teacher illustration/s);
   assert.match(html,/No audio or video in this preview/);
   assert.equal(html.match(/<svg(?=[^>]*aria-hidden="true")(?=[^>]*focusable="false")/g)?.length,2);
-  assert.match(html,/Remove the block.*Show both steps.*Read both steps.*Without the block/s);
+  assert.match(html,/Play.*Previous step.*Next step.*Place the block.*Reset.*Read all three steps.*A block stops some of the light/s);
   assert.doesNotMatch(html,/<img|<video|<audio|<iframe|<source|href=|src=/);
 });
 
