@@ -115,11 +115,16 @@ export function practiceQuestion(e: Environment, objective: ObjectiveId, aligned
 // Whole utterances only. These forms select a delivery preference, never a grade.
 const forms = {
   pause: ['i need a break','can we pause','pause','stop for now','मला थोडा वेळ हवा आहे','thamba'],
+  reread: ['read again','read that again','read it again','read this again','reread','reread that','repeat that exactly',
+    'say that again','पुन्हा वाचा','पुन्हा वाचून दाखव','punha vacha','punha vachun dakhav'],
+  recover: ['explain again','explain that again','explain it again','explain this again','explain differently',
+    'explain in another way','explain that differently','explain it differently',
+    'give a different explanation','punha explain kara','punha samjavun sanga','पुन्हा समजावून सांग','पुन्हा explain करा'],
   simpler: ['i did not understand',"i didn't understand",'i do not understand',"i don't understand",
-    'explain again','can you make it easier','make it easier','this is difficult','you are explaining too fast',
+    'can you make it easier','make it easier','this is difficult','you are explaining too fast',
     'slow down','please slow down','mala samajla nahi','mala samajala nahi','mala ha part samajla nahi',
-    'punha explain kara','punha samjavun sanga','thoda easy sang','थोडं सोपं सांग','मला समजले नाही',
-    'मला समजलं नाही','पुन्हा सांगा','पुन्हा समजावून सांग','पुन्हा explain करा'],
+    'thoda easy sang','थोडं सोपं सांग','मला समजले नाही',
+    'मला समजलं नाही','पुन्हा सांगा'],
   example: ['another example','give another example','give me another example','ajun ek example dya','आणखी एक उदाहरण द्या'],
   change: ['i am bored',"i'm bored",'can we do something different','मला कंटाळा आला आहे'],
   observe: ['i already know this','मला हे आधीच माहीत आहे','let me try','ask me a question'],
@@ -141,7 +146,10 @@ function normalize(text: string) {
 }
 
 export function conversationMove(text: string) {
-  return moves.get(normalize(text).replace(/[?!.।]+$/u,'').trim().replace(/^please | please$/gu,''));
+  const phrase = normalize(text).replace(/[?!.।]+$/u,'').trim().replace(/^please | please$/gu,'');
+  if (/^(?:can|could) you (?:please )?explain(?: it| this| that)? again$/u.test(phrase)) return 'recover';
+  if (/^(?:can|could) you (?:please )?read(?: it| this| that)? again$/u.test(phrase)) return 'reread';
+  return moves.get(phrase);
 }
 
 // In the model lesson a turn is described, but no cause of rotation is established.
@@ -166,11 +174,11 @@ const framing = new Set((
 // Small vocabulary bridges for ordinary learner wording. A bridge only counts when
 // the same idea occurs in the admitted objective, never as a new curriculum link.
 const wordGroups = [
-  'lamp lamps दिवा दिव्याचा दिव्याची दिव्याकडे दिव्याला दिव्याच्या',
-  'mark marks marked spot dot खूण खुणेवर खुण',
-  'light lights lit bright shines shine उजळते उजळलेली प्रकाश',
-  'turn turns turning spin spins spinning rotate rotates rotation फिरते फिरतो फिरवले फिरवलं',
-  'ball globe चेंडू गोल गोळा', 'face faces facing', 'fixed stationary स्थिर', 'side बाजू', 'moon चंद्र',
+  'lamp lamps diva divyakade divya दिवा दिव्याचा दिव्याची दिव्याकडे दिव्याला दिव्याच्या',
+  'mark marks marked spot dot khun khoon खूण खुणेवर खुण',
+  'light lights lit bright shines shine ujalte ujalali उजळते उजळलेली प्रकाश',
+  'turn turns turning spin spins spinning rotate rotates rotation firte firto phirte phirto फिरते फिरतो फिरवले फिरवलं',
+  'ball globe chendu gola चेंडू गोल गोळा', 'face faces facing', 'fixed stationary स्थिर', 'side baju baaju बाजू', 'moon चंद्र',
 ].map(group => group.split(' '));
 const terms = new Map(wordGroups.flatMap(group => group.map(word => [word, group[0]] as const)));
 const term = (word: string) => terms.get(word) ?? word;
@@ -198,4 +206,34 @@ export function doubtScope(text: string, evidence: readonly string[]) {
     return 'off_topic';
   }
   return 'ambiguous';
+}
+
+// Assess the whole reply before choosing any action. Only ungraded declarations
+// may use these observation words. They never extend generation authority.
+const observationWords = new Set((
+  'see saw think guess believe notice noticed looks like maybe probably because not no yes both other opposite ' +
+  'near far closer farther dark brighter darker moves move moving around towards away stays same left right ' +
+  'दिसते दिसतो दिसत आहे वाटते वाटतं नाही बाजूला हलतो हलते फिरतो फिरत प्रकाशात ' +
+  'mala diste disto disat ahe aahe vatte vatate nahi watta hoti hote hoto'
+).split(' '));
+const shortAnswer = /^(?:yes|no|maybe|both|left|right|the other one|i (?:am not sure|do not know|don't know)|हो|नाही|दोन्ही|डावी|उजवी|मला माहीत नाही|ho|nahi|donhi|mala mahit nahi)$/u;
+
+export function replyIntent(text: string, evidence: readonly string[]) {
+  const value = normalize(text);
+  const scope = doubtScope(value,evidence);
+  if (scope === 'unsafe' || !evidence.length) return scope;
+  const phrase = value.replace(/[!.।]+$/u,'').trim();
+  if (conversationMove(value) || followUp.test(phrase) || /[?]|^(?:why|how|what|who|where|which|tell me|show me|explain|can you|could you|please)\b|(?:^|\s)(?:का|काय|कसे|कसं|कसा|कशी|सांगा|सांग|kara|sang|kasa|kase)(?:\s|$)/u.test(phrase)) {
+    return scope;
+  }
+  if (shortAnswer.test(phrase)) return 'participation';
+  if (scope === 'off_topic' || /^(?:i want|play|order|buy|open|send|download)\b/u.test(phrase)) return 'off_topic';
+  if (!/^[a-z0-9\u0900-\u0963\u0966-\u097f ]+$/u.test(phrase)
+    || /\b(?:and|or|also|then|plus|but)\b|आणि|किंवा/u.test(phrase)) return 'ambiguous';
+  const words = phrase.split(' ');
+  if (words.length > CURRICULUM_LIMITS.lexicalTokens) return 'ambiguous';
+  const anchors = new Set(evidence.flatMap(lexicalTokens).filter(w=>!framing.has(w)).map(term));
+  const grounded = (w:string) => anchors.has(term(w));
+  return words.some(grounded) && words.every(w=>grounded(w) || framing.has(w) || observationWords.has(w))
+    ? 'participation' : 'ambiguous';
 }

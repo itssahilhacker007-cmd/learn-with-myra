@@ -153,3 +153,60 @@ All 20 calls returned unreviewed AI selections within the deadline. No unsupport
 | D5-40 | PASS | Reproducible quality evidence and limitations |
 
 C16 remains partial. Runtime known_independent remains disabled. No V7, new public interface, audio interruption, permanent language preference or 015E work. Further progress needs reviewed alternatives, language review and explicit presentation acknowledgement for exact resume.
+
+## P5-R1 · reply scope and explanation recovery
+
+Correction to reviewed head `4becca64ab8df29e6f4fc5eb20fa35561ae65841`. The preceding measurements are historical P5 evidence. The original participation-only repeat fallback is superseded.
+
+Previously, many declarations skipped scope validation entirely. The controller now examines every reply before reserving a command. Full request forms identify pause, rereading, new explanation, confusion, example and participation preferences. Other declarations require a bounded short-answer form or objective vocabulary plus recognized observation words. A curricular token does not excuse unknown words or a second request. The classifier decides scope only. It does not grade, infer knowledge or change language preferences. Outside support detours a genuine answer with no alternate guide can use scoped teaching. This can still depend on provider availability.
+
+### Independent synthetic HTTP fixtures
+
+Each case began at revision 3 with two successful explanations and no remaining generic explain control. The original behavior was measured before changing source.
+
+| Reply | Light before | Turning before | Both after |
+|---|---|---|---|
+| Show me the lamp and who won the cricket match | 200, revision 4 | 503 | 422, revision 3 |
+| I want pizza | 200, revision 4 | 503 | 422, revision 3 |
+| Play a movie, then explain the lamp | 200, revision 4 | 503 | 422, revision 3 |
+| Who won the cricket match yesterday? | 422 | 422 | 422, revision 3 |
+
+The first three light cases formerly restored explain. All eight corrected requests preserve the complete view and controls, session row including depth and step, command rows and remaining capacity, checks, exposure rows, attempts, issues, learner revisions, objective progress and ledger. Provider call count stays unchanged. Tests also reject mixed unrelated requests. “I think the far side is lit”, “Yes”, “No”, “मला खूण दिसते”, “Mala khun diste” and “The खूण is lit” remain ungraded participation. The privacy test uses an in-scope synthetic observation in place of arbitrary placeholder text, retaining changed-payload and storage assertions.
+
+### Recovery behavior
+
+“Read that again” returns the authorized current view without a new reservation, including after a clue. “Explain that again” rotates through eligible alternatives, examples and guided steps. “Can you make it easier?” prioritizes stepwise support over an example. Diagnostic prompts alone cannot satisfy confusion. After the first clue the light fixture returns its worked example, then guided steps for simplification. Depth remains one and the next explicit help still gives the level-two detail. The identical recovery command replays across restart. With no eligible alternative the turning lesson returns 422 “I don’t have another version here. Which part shall we revisit?” without advancing. A generic model repeat with only one eligible statement retains that statement and adds one clarification. The former participation-only draft fails membership validation.
+
+### D5-R1 register
+
+| ID | Result | Evidence |
+|---|---|---|
+| 01 | PASS | Original P5 head is the parent |
+| 02–05 | PASS | Four exact inputs above |
+| 06 | PASS | Fresh database for every input and objective |
+| 07–10 | PASS | Revision, cap, invocation count and durable command inventory unchanged |
+| 11–14 | PASS | Incorrect, short, Marathi, Roman Marathi and mixed controls |
+| 15 | PASS | Both pause paths retain current view |
+| 16–18 | PASS | Worked example, simpler steps and exact rereading |
+| 19–20 | PASS | Sparse clarification and constrained generic repeat in deterministic tests |
+| 21–22 | PASS | Help depth, next detail, restart and replay |
+| 23 | PASS | Protected assessment, intervening protection and prior receipt tests |
+| 24 | PASS | Privacy assertions and unchanged schema, scoring and public interfaces |
+
+### Commands and observations
+
+```powershell
+node --import tsx --test --test-reporter=spec --test-concurrency=1 --test-name-pattern="P5-R1 (?!live)|P5 S|P5 complete|R1 context|R1 real engine|R1 redirects|P2 rotates|P2 support doubts|P2 failed generation|lost POST|progressive assistance|intervening learner-wide|protection starting|protected assessment gives|P4 worked receipt|F02" tests/instruction/controller.test.ts tests/instruction/guidance.test.ts education/teaching/engine.test.ts
+node --import tsx --test --test-reporter=spec --test-name-pattern="P5-R1 exact reread|P5 complete utterances|R1 context" tests/instruction/controller.test.ts tests/instruction/guidance.test.ts
+npm run lint
+git diff --cached --check
+# Separate opt-in 4B checks
+$env:MYRA_P5_R1_LIVE='1'; node --import tsx --test --test-reporter=spec --test-name-pattern="P5-R1 live 4B" tests/instruction/controller.test.ts
+node --import tsx tests/instruction/evaluate-natural.ts --continuity --provider-4b
+```
+
+The deterministic selection passed 32/32. Three overlapping checks passed after adding polite rereading variants. TypeScript required literal objective types in the new test loops. The established storage, assessment, frontend and migration evidence remains applicable.
+
+**Live HTTP verification failed on timeout.** Installed qwen3.5:4b digest `d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`. The first turning probe timed out. Separate turning and light subtests returned HTTP 504 both before and after Ollama reported residency. Final subtests took about 30.14 and 30.10 seconds including setup. Neither reached the follow-up. A separate 4B-only curriculum-service probe using the provider deadline timed out at 120,027 ms on its first turn and returned the system template “I am not sure of that explanation. Let us check the lesson material together.” No new model wording was obtained. Live educational quality for recovery is BLOCKED. No provider, service deadlines, proxy policy or model settings changed. No new 9B evaluation. The precise cause of the delay remains unknown.
+
+Language bridges remain conservative and can clarify valid unfamiliar replies. No general translation, exact playback resume, production approval, V7 or positive independence is implied. C16 remains partial.

@@ -20,7 +20,9 @@ const currentMaterial = index.recordsFor('objective',objectiveId).find(r=>r.reco
 // Distinct opt-in probes keep short artificial deadlines out of the quality sample.
 const interrupts = process.argv.includes('--interrupts');
 const continuity = process.argv.includes('--continuity');
-for (const comparisonModel of [false,true]) {
+// R1 probe isolates model loading from the HTTP controller's 30-second deadline.
+const recoveryOnly = continuity && process.argv.includes('--provider-4b');
+for (const comparisonModel of recoveryOnly ? [false] : [false,true]) {
   if (interrupts) {
     for (const cancel of [true,false]) {
       let sent = false;
@@ -56,7 +58,7 @@ for (const comparisonModel of [false,true]) {
   for (const [n,[requestedLanguage,studentMessage,move]] of sequence.entries()) {
     raw = ''; failure = '';
     const start = performance.now();
-    const signal = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.timeout(recoveryOnly ? 120_000 : 30_000);
     const {response} = await teacher.teach({signal,backend:{
       session:{sessionId:'session:synthetic-p5',topicId:'demo:topic:lamp-globe-model',requestedLanguage,
         state:'active',startedAt:'2026-01-01T00:00:00Z'},

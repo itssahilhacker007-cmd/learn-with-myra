@@ -39,10 +39,10 @@ function guidedChoices(context: TeachingContext, request: TeachingRequest, evide
   return available.map(text => {
     const candidate = [lead, text, invite].filter(Boolean).join(' ');
     if (candidate !== previousExplanation) return candidate;
-    // A single eligible fact cannot sustain a second distinct explanation.
-    return mr ? 'मुख्य मुद्दा तुझ्या शब्दांत सांगून पाहा.'
-      : mixed ? 'Try this. मुख्य मुद्दा तुझ्या शब्दांत सांगून पाहा.'
-      : 'Try describing one part in your own words.';
+    // Generic explanation with a single eligible fact. Keep the exact
+    // evidence visible and invite clarification instead of testing recall.
+    const clarify = mr ? 'कोणता भाग अधिक स्पष्ट करू?' : 'Which part should we look at more closely?';
+    return [text, clarify].join(' ');
   });
 }
 

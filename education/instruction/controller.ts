@@ -1,7 +1,7 @@
 import type { ObjectiveId } from '../../shared/education/contracts.v1';
 import type { InstructionControl, InstructionView, PostInstructionRequest } from '../../shared/education/instruction.v1';
 import { fail } from '../api/errors';
-import { obviousPromptInjection, obviousUnsafeOrOverride, safeFallback } from '../teaching/policy';
+import { safeFallback } from '../teaching/policy';
 import type { EducationApiServices } from '../api/types';
 import { assessmentProtectionSnapshot } from '../storage/assessmentProtection';
 import { requireActiveCurriculumSession } from '../storage/questionRepo';
@@ -10,7 +10,7 @@ import { applyInTransaction, type Action } from './checkRepo';
 import { lookupCommand, type Environment, type InstructionRequest, type NextStep } from './commandRepo';
 import { readObjectiveEvidence, type PlanningSignal } from './evidence';
 import { correction } from './correction';
-import { asksForRotationCause, conversationMove, type ConversationMove, canExplain, doubtScope, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
+import { asksForRotationCause, conversationMove, replyIntent, type ConversationMove, canExplain, doubtScope, practiceQuestion, rotateExplanation, supportControls, type ProjectedStep } from './guidance';
 import { resolveMaterial, resolveRelations } from './relationships';
 import { currentInstruction } from './stateRepo';
 import { bounded, initialView, project, progressRevision } from './projection';
@@ -164,9 +164,10 @@ function snapshot(e: Environment) {
       const selected = correction(e, target);
       if (selected) return { type: 'material', material: selected.material.id, alternate: true };
     }
-    if (move && ['simpler','example','change','observe'].includes(move)) {
+    if (move && ['simpler','recover','example','change','observe'].includes(move)) {
       const preferred: MaterialPurpose[] = move === 'example' ? ['example']
-        : move === 'simpler' ? ['guided_steps','alternative_explanation','example','diagnostic']
+        : move === 'recover' ? ['alternative_explanation','example','guided_steps']
+        : move === 'simpler' ? ['alternative_explanation','guided_steps','example']
         : move === 'observe' ? ['diagnostic','guide'] : ['diagnostic','example','guided_steps','guide'];
       const options = preferred.flatMap(purpose => materials.filter(m => m.scope.objectiveId === objective
         && m.purpose === purpose && (!concept || m.scope.conceptId === concept)));
@@ -198,7 +199,12 @@ function snapshot(e: Environment) {
         const options = (['example','diagnostic','reinforcement','guide'] as const).flatMap(purpose =>
           materials.filter(m => m.scope.objectiveId === objective && m.purpose === purpose
             && (!concept || m.scope.conceptId === concept)));
+        // A sparse objective may have only the current guide. Keep the answer
+        // ungraded and use the existing scoped evidence path outside detours.
         material = rotateExplanation(e, options, catalog?.materials ?? []);
+        if (!material && !state?.support_objective) return 'generate';
+        if (!material) fail(422,'CONTENT_UNAVAILABLE',session.requestedLanguage === 'mr'
+          ? 'कोणता भाग पुन्हा पाहूया?' : 'Which part shall we revisit?');
         break;
       }
       default: material = guidance(objective, concept);
@@ -269,14 +275,13 @@ export async function postInstruction(services: EducationApiServices, owner: Env
     const text = command.kind === 'doubt' || command.kind === 'reply' ? command.text : '';
     const move = conversationMove(text);
     const mr = session.requestedLanguage === 'mr';
-    if (move === 'pause') {
-      // A pause is a read of the current step. No completion, reservation or implicit resume.
+    if (move === 'pause' || move === 'reread') {
+      // Pause and explicit rereading recover only the authorized current step. No completion, reservation or implicit resume.
       return { view: bounded({ ...project(e, state!, state!.current_request),
         progressRevision: progressRevision(e), controls: current.available() }) };
     }
-    const questionReply = command.kind === 'reply' && (move || /[?？]|^\s*(?:why|how|what|who|where|which|tell me|explain)\b/iu.test(text));
-    if (command.kind === 'doubt' || questionReply || obviousUnsafeOrOverride(text) || obviousPromptInjection(text)
-      || (command.kind === 'reply' && doubtScope(text, []) === 'off_topic')) {
+    let questionReply = false;
+    if (command.kind === 'doubt' || command.kind === 'reply') {
       const active = state?.support_objective ?? objective;
       const concept = state?.support_concept;
       const explanations = new Set(index.instruction()?.materials.filter(m => !m.misconception
@@ -287,7 +292,9 @@ export async function postInstruction(services: EducationApiServices, owner: Env
           && (record.kind === 'evidence' || record.kind === 'fact'
             || (record.kind === 'explanation' && explanations.has(record.recordKey))))
         .map(record => record.text);
-      scope = doubtScope(text, evidence);
+      const intent = command.kind === 'reply' ? replyIntent(text, evidence) : doubtScope(text, evidence);
+      questionReply = command.kind === 'reply' && intent === 'in_scope';
+      scope = intent === 'participation' ? 'in_scope' : intent;
       if (scope !== 'in_scope') {
         const language = session.requestedLanguage;
         const message = scope === 'ambiguous'
@@ -301,7 +308,7 @@ export async function postInstruction(services: EducationApiServices, owner: Env
           : 'The lesson does not say what makes it turn. Shall we look at what changes as it turns?');
       }
     }
-    const action = current.selectAction(request, move, !!questionReply);
+    const action = current.selectAction(request, move, questionReply);
     if (action === 'generate') {
       const display = project(e, state!, state!.current_request).display;
       const guided = {
