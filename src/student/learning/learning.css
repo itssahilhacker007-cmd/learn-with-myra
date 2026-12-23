@@ -33,3 +33,16 @@
 .myra-learning .study-grid small { display: block; color: #405467; font-weight: 500; }
 .myra-learning .study-grid svg { margin-block-end: .625rem; }
 .myra-learning .study-grid p { margin-block: .75rem; }
+.myra-learning progress { max-inline-size: 100%; accent-color: #12665c; }
+.myra-learning details.myra-board { display: block; }
+.myra-learning .myra-board li strong { color: #12665c; }
+.study-return {
+  font: 700 1rem/1.6 system-ui, "Nirmala UI", sans-serif;
+  padding: .75rem 1rem;
+  background: #12665c;
+  color: white;
+  border: 0;
+  border-radius: .875rem;
+  cursor: pointer;
+}
+.study-return:focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }

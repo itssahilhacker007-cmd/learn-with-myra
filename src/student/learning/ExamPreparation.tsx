@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { pair, type Language, type Text } from '../classroom/presentation/presentationContent';
+import { pair, type Text } from '../classroom/presentation/presentationContent';
 import { Picker, StudyNotice, type StudyProps } from './Study';
 import { material, subjects } from './topics';
 
@@ -34,9 +34,10 @@ export function updateDraft(items: Questions, draft: Draft, action: 'page' | 'pi
   return { ...draft, picks };
 }
 
-function PracticePreview({ items, lang }: { items: Questions; lang: Language }) {
+function PracticePreview({ items, lang, availability }: Pick<StudyProps,'lang'|'availability'> & { items: Questions }) {
   const name = useId();
   const [draft,set] = useState<Draft>({ page:0, picks:[] });
+  if (availability !== 'ready') return <StudyNotice lang={lang} availability={availability}/>;
   const { page, picks } = draft;
   const current = items[page];
   const go = (n: number) => set(updateDraft(items,draft,'page',n));
@@ -68,13 +69,13 @@ export function ExamPreparation(props: StudyProps) {
   const { lang, selection, availability } = props;
   const lesson = material(selection);
   const items = lesson && samples.get(lesson);
-  if (availability !== 'ready' || !lesson || !items?.length) return <StudyNotice {...props}/>;
+  if (!lesson || !items?.length) return <StudyNotice {...props}/>;
   return <>
     <p className="myra-goal">{pair(
       'Ungraded practice. Choose one option or skip, then review. Nothing is submitted. Changing topics or leaving clears choices.',
       'गुण न देणारा सराव. एक पर्याय निवडा किंवा प्रश्न सोडा. नंतर निवडी तपासा. काहीही पाठवले जात नाही. घटक बदलल्यास किंवा बाहेर पडल्यास निवडी हटतात.')[lang]}</p>
-    <Picker {...props}/>
-    {lesson?.illustration === 'shadow' && <p>{pair('Imagine a lamp, a block and a screen in a row.', 'दिवा, ठोकळा आणि पडदा एका रांगेत असल्याची कल्पना करा.')[lang]}</p>}
-    <div key={lesson.title.en}><PracticePreview items={items} lang={lang}/></div>
+    {availability === 'ready' && <Picker {...props}/>}
+    {availability === 'ready' && lesson.illustration === 'shadow' && <p>{pair('Imagine a lamp, a block and a screen in a row.', 'दिवा, ठोकळा आणि पडदा एका रांगेत असल्याची कल्पना करा.')[lang]}</p>}
+    <div key={lesson.title.en}><PracticePreview availability={availability} items={items} lang={lang}/></div>
   </>;
 }

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { BookOpen, ClipboardList, Orbit, Presentation } from 'lucide-react';
 import { ClassroomPresentation } from '../classroom/presentation/ClassroomPresentation';
 import { pair, words, type Language } from '../classroom/presentation/presentationContent';
@@ -6,6 +6,7 @@ import { CosmicAdventureWorld } from '../missions/world/CosmicAdventureWorld';
 import { createCosmicWorld, syntheticDemo, type CosmicWorld } from '../missions/world/cosmicWorldState';
 import { RevisionCentre, StudyNotice } from './Study';
 import { ExamPreparation } from './ExamPreparation';
+import { ProgressSummary } from './ProgressPresentation';
 import { first, material, subjects, type Availability } from './topics';
 
 const pages = {
@@ -28,9 +29,13 @@ function Adventure({ lang, exit }: { lang: Language; exit: (code: Language) => v
     setWorld(instance);
     return () => instance.dispose();
   }, [lang]);
-  if (!world) return null;
+  return world ? <WorldPreview world={world} exit={exit}/> : null;
+}
+
+function WorldPreview({ world, exit }: { world: CosmicWorld; exit: (code: Language) => void }) {
+  const { lang } = useSyncExternalStore(world.subscribe, world.snapshot, world.snapshot);
   return <>
-    <button type="button" onClick={() => exit(world.snapshot().lang)}>{home[lang]}</button>
+    <button type="button" className="study-return" lang={lang} onClick={() => exit(world.snapshot().lang)}>{home[lang]}</button>
     <CosmicAdventureWorld world={world}/>
   </>;
 }
@@ -97,10 +102,7 @@ export function StudentDashboard({ initialLanguage, availability = 'ready' }: {
             <button type="button" onClick={() => visit(recent)}>{pair('Reopen topic','घटक पुन्हा उघडा')[lang]}</button>
           </> : <p>{pair('No recent topic available.','अलीकडील घटक उपलब्ध नाही.')[lang]}</p>}
         </section>
-        <section className="myra-concept">
-          <h2>{pair('My progress','माझी प्रगती')[lang]}</h2>
-          <p>{pair('Learning records are unavailable in this preview.','या नमुन्यात अभ्यासाच्या नोंदी उपलब्ध नाहीत.')[lang]}</p>
-        </section>
+        <ProgressSummary lang={lang}/>
       </div>
     </>}
   </main>;
