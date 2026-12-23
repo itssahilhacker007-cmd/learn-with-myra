@@ -1,0 +1,20 @@
+.myra-learning { display: grid; gap: 1.25rem; }
+.myra-learning :is(.study-picker,.study-grid) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,14rem),1fr));
+  gap: 1rem;
+}
+.myra-learning .study-picker label { display: grid; gap: .25rem; font-weight: 700; }
+.myra-learning select {
+  min-height: 48px;
+  width: 100%;
+  background: white;
+  color: inherit;
+  border: 2px solid #12665c;
+  border-radius: .75rem;
+  font: inherit;
+  padding: .35rem;
+}
+.myra-learning :is(select,input,[tabindex]):focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }
+.myra-learning button:disabled { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
+.myra-learning details > :is(p,ul) { margin-block: .5rem; }
