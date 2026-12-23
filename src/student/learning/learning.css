@@ -36,13 +36,31 @@
 .myra-learning progress { max-inline-size: 100%; accent-color: #12665c; }
 .myra-learning details.myra-board { display: block; }
 .myra-learning .myra-board li strong { color: #12665c; }
-.study-return {
-  font: 700 1rem/1.6 system-ui, "Nirmala UI", sans-serif;
-  padding: .75rem 1rem;
-  background: #12665c;
-  color: white;
-  border: 0;
-  border-radius: .875rem;
-  cursor: pointer;
+.study-shell { min-inline-size: 0; }
+.study-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-block-end: .875rem;
+  padding: .75rem;
+  border-radius: 1rem;
+  background: #172b43;
 }
-.study-return:focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }
+.study-nav button {
+  flex: 1 1 auto;
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding: .5rem .75rem;
+  border: 2px solid transparent;
+  border-radius: .75rem;
+  background: transparent;
+  color: white;
+  font: 700 1rem/1.5 system-ui, "Nirmala UI", sans-serif;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.study-nav button:disabled { color: #becad7; cursor: default; }
+.study-nav button:hover:enabled { border-color: #fff0c2; }
+.study-nav [aria-current="page"] { background: #fff0c2; color: #172b43; text-decoration: underline; }
+.study-nav button:focus-visible { outline: 3px solid #81d7ce; outline-offset: 2px; }
+.study-shell:focus-visible { outline: 3px solid #94430c; outline-offset: 2px; }

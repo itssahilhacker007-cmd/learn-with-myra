@@ -30,11 +30,14 @@ export function ProgressSummary({ state, lang }: { state?: ProgressState; lang: 
   </section>;
 }
 
+const noSubscription = () => () => {};
+const noRecord = () => undefined;
+
 export function ProgressPresentation({ owner, lang }: {
-  owner: Pick<ProgressOwner,'snapshot'|'subscribe'>; lang: Language;
+  owner?: Pick<ProgressOwner,'snapshot'|'subscribe'>; lang: Language;
 }) {
-  const state = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
-  const view = state.status === 'ready' && state.selected === state.view.subject.subjectId ? state.view : undefined;
+  const state = useSyncExternalStore(owner?.subscribe ?? noSubscription, owner?.snapshot ?? noRecord, owner?.snapshot ?? noRecord);
+  const view = state?.status === 'ready' && state.selected === state.view.subject.subjectId ? state.view : undefined;
   return <section className="myra-class-preview myra-learning" lang={lang}>
     <ProgressSummary state={state} lang={lang}/>
     {view?.chapters.map(chapter => <details key={chapter.id} className="myra-board">

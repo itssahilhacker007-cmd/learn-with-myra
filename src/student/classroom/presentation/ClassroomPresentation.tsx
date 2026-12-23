@@ -9,6 +9,7 @@ interface Props {
   lesson?: Lesson;
   condition: Condition;
   initialLanguage?: Language;
+  onLanguageChange?: (lang: Language) => void;
   back?: () => void;
 }
 
@@ -86,7 +87,10 @@ export function ClassroomPresentation(props: Props) {
     committed.current = binding;
     return () => { committed.current = null; };
   }, [binding]);
-  const act = displayControls(binding,committed,next => setDisplay({ ...next, lesson, condition }));
+  const act = displayControls(binding,committed,next => {
+    setDisplay({ ...next, lesson, condition });
+    if (next.lang !== lang) props.onLanguageChange?.(next.lang);
+  });
   const visible = condition === 'ready' ? lesson : undefined;
   const error = condition === 'recoverable' || condition === 'terminal';
   return <section className="myra-class-preview" aria-labelledby={title} lang={lang}>
