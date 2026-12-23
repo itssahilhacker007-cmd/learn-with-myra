@@ -27,3 +27,9 @@
 .myra-learning .study-choice:has(:checked) { background: #e3f3ee; border-color: #12665c; }
 .myra-learning input { width: 1.25rem; height: 1.25rem; accent-color: #12665c; }
 .myra-learning ol li { margin-block-end: 1rem; }
+.myra-learning .study-grid { margin-block-start: .75rem; }
+.myra-learning .study-grid button { padding: 1rem; font-size: 1.125rem; }
+.myra-learning nav button:first-child { color: white; background: #12665c; }
+.myra-learning .study-grid small { display: block; color: #405467; font-weight: 500; }
+.myra-learning .study-grid svg { margin-block-end: .625rem; }
+.myra-learning .study-grid p { margin-block: .75rem; }
