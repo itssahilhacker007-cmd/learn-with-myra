@@ -1,7 +1,7 @@
-import React, { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import React, { useId, useRef, useSyncExternalStore } from 'react';
 import { CosmicWorldMap } from './CosmicWorldMap';
 import { copy, type Destination, type Language } from './cosmicWorldContent';
-import { MissionOutlet, type CosmicWorld, type WorldView } from './cosmicWorldState';
+import { MissionOutlet, useWorldPresentation, type CosmicWorld, type WorldView } from './cosmicWorldState';
 
 type Binding = Readonly<{ world: CosmicWorld; view: WorldView }>;
 export function worldHandlers(binding: Binding, committed: React.RefObject<Binding | null>) {
@@ -23,14 +23,12 @@ export function CosmicAdventureWorld({ world }: { world: CosmicWorld }) {
   const committed = useRef<Binding | null>(null);
   const binding = { world, view };
   const actions = worldHandlers(binding,committed);
-  useLayoutEffect(() => {
+  React.useLayoutEffect(() => {
     committed.current = binding;
     return () => { committed.current = null; };
   }, [binding]);
-  useLayoutEffect(() => () => {
-    if (world.snapshot().active) world.dispose();
-  }, [world]);
-  useLayoutEffect(() => {
+  const presentationKey = useWorldPresentation(world);
+  React.useLayoutEffect(() => {
     if (focus) root.current?.querySelector<HTMLButtonElement>('[data-stop="'+focus+'"]')?.focus();
   }, [active,focus]);
   const focusReturn = React.useCallback((node: HTMLParagraphElement | null) => node?.focus(), []);
@@ -46,10 +44,9 @@ export function CosmicAdventureWorld({ world }: { world: CosmicWorld }) {
     </header>
     <p className="cosmic-notice">{copy.notice[lang]}</p>
   </>;
-  if (active) return <MissionOutlet world={world} view={view} title={title}>
-    {header}
+  if (active) return React.createElement(MissionOutlet, {key:presentationKey, world, view, title}, header,
     <p className="cosmic-return" ref={focusReturn} tabIndex={-1}>{copy.back[lang]}</p>
-  </MissionOutlet>;
+  );
   return <section className="cosmic-world" lang={lang} ref={root} aria-labelledby={title}>
     {header}
     {mode === 'map' && <CosmicWorldMap lang={lang} enter={actions.enter}/>}

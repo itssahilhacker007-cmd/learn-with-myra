@@ -128,9 +128,14 @@ function createState(fixture?: typeof syntheticDemo, language: Language = 'en') 
   });
 }
 
+// React reconciliation identity only. The counter retains no controller references.
+let nextPresentation = 0;
+
 // The public controller never returns an element, renderer or exit callback.
 // Only this class can read the per-instance continuation.
 class Controller {
+  readonly #key = ++nextPresentation;
+  #presentation?: object;
   #returned: ReturnType<typeof createState>['returned'];
   readonly snapshot;
   readonly apply;
@@ -149,7 +154,24 @@ class Controller {
     Object.freeze(this);
   }
 
-  #slot?: { node: HTMLElement; root: Root; active: boolean };
+  static usePresentation(world: Controller) {
+    React.useLayoutEffect(() => {
+      const generation = {};
+      world.#presentation = generation;
+      return () => {
+        const retiring = world.snapshot().active;
+        // A replay or immediate remount claims a fresh generation before this runs.
+        queueMicrotask(() => {
+          if (world.#presentation !== generation) return;
+          world.#presentation = undefined;
+          if (retiring && world.snapshot().active === retiring) world.dispose();
+        });
+      };
+    }, [world]);
+    return world.#key;
+  }
+
+  #slot?: { node: HTMLElement; root: Root; active: boolean; reclaimed: boolean };
 
   #mount(node: HTMLElement, view: WorldView, header: React.ReactNode) {
     const demo = view.active;
@@ -158,8 +180,10 @@ class Controller {
     // elements, refs and controller operations, including across translations.
     const previous = this.#slot;
     if (previous?.active) return;
-    const root = previous?.node === node ? previous.root : createRoot(node);
-    const slot = { node, root, active: true };
+    const reuse = previous?.node === node;
+    if (reuse) previous.reclaimed = true;
+    const root = reuse ? previous.root : createRoot(node);
+    const slot = { node, root, active: true, reclaimed: false };
     this.#slot = slot;
     const onExit = () => {
       if (this.#slot !== slot || !slot.active) return;
@@ -173,7 +197,7 @@ class Controller {
       // Revoke immediately. Unmount outside React's commit unless a translation
       // or Strict Mode effect replay has already reclaimed this renderer.
       queueMicrotask(() => {
-        if (this.#slot !== slot && this.#slot?.root === root) return;
+        if (slot.reclaimed) return;
         if (this.#slot === slot) this.#slot = undefined;
         root.unmount();
       });
@@ -202,6 +226,7 @@ const noSubscription = () => inert;
 const clientRender = () => true;
 const serverRender = () => false;
 export const MissionOutlet = Controller.MissionOutlet;
+export const useWorldPresentation = Controller.usePresentation;
 export type CosmicWorld = Controller;
 export function createCosmicWorld(fixture?: typeof syntheticDemo, language?: Language) {
   return new Controller(fixture,language);

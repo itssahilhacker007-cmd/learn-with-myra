@@ -20,12 +20,24 @@ import { challengeControls, challengePresentation } from '../../src/student/miss
 // Substitute only the renderer at module load. Never supply a return operation.
 type Host = React.ReactElement<React.ComponentProps<typeof CosmicMissionHost>>;
 const rendered = new WeakMap<object,Host>();
-const renderer = mock.method(client,'createRoot',(node: object) => ({
-  render(element: React.ReactElement<{children:[unknown,Host]}>) {
-    rendered.set(node,element.props.children[1]);
-  },
-  unmount() { rendered.delete(node); },
-}));
+const owners = new WeakMap<object, symbol>();
+function createControlledRoot(node: object) {
+  assert.equal(owners.has(node),false,'competing live roots on one container');
+  const identity = Symbol();
+  owners.set(node,identity);
+  return {
+    render(element: React.ReactElement<{children:[unknown,Host]}>) {
+      assert.equal(owners.get(node),identity);
+      rendered.set(node,element.props.children[1]);
+    },
+    unmount() {
+      assert.equal(owners.get(node),identity,'obsolete or duplicate unmount');
+      owners.delete(node);
+      rendered.delete(node);
+    },
+  };
+}
+const renderer = mock.method(client,'createRoot',createControlledRoot);
 const state =
   await import('../../src/student/missions/world/cosmicWorldState').finally(() => renderer.mock.restore());
 const { createCosmicWorld, MissionOutlet } = state;
@@ -42,25 +54,31 @@ function binding(world: CosmicWorld) {
 
 // Simulate React hook registration and the DOM renderer separately. The public
 // render result is inspected independently of the element delivered to React DOM.
-function outlet(world: CosmicWorld, browser: boolean, node = {}) {
+function outlet(world: CosmicWorld, browser: boolean, node = {},
+  propsForOutlet: React.ComponentProps<typeof MissionOutlet> = {world,view:world.snapshot(),title:'test-title'}) {
   let commit: React.EffectCallback | undefined;
   const refs = mock.method(React,'useRef',() => ({current:null}));
   const env = mock.method(React,'useSyncExternalStore',() => browser);
   const hook = mock.method(React,'useLayoutEffect',(effect: React.EffectCallback) => { commit = effect; });
   try {
-    const result = MissionOutlet({world,view:world.snapshot(),title:'test-title'});
+    const result = MissionOutlet(propsForOutlet);
     assert.ok(commit);
     const props = result.props as { ref: {current: unknown}; children: React.ReactNode };
     props.ref.current = node;
     if (browser) mounted.get(world)?.();
-    const cleanup = commit();
+    const setup = commit;
+    let cleanup = setup();
     function unbind() {
       if (!props.ref.current) return;
       props.ref.current = null;
       if (cleanup) cleanup();
     }
     if (browser) mounted.set(world,unbind);
-    return { result, host:rendered.get(node), unbind };
+    function replay() {
+      props.ref.current = node;
+      cleanup = setup();
+    }
+    return { result, host:rendered.get(node), unbind, replay };
   } finally {
     hook.mock.restore();
     env.mock.restore();
@@ -95,6 +113,157 @@ function shell(world: CosmicWorld) {
 }
 
 const render = (world: CosmicWorld) => renderToStaticMarkup(<CosmicAdventureWorld world={world}/>);
+
+// Use the actual parent's element type/key and registered layout effects.
+// At one React position, retain the container exactly when type and key match.
+function parent(world: CosmicWorld, previous?: { type: unknown; key: React.Key | null; node: object }) {
+  const effects: React.EffectCallback[] = [];
+  const hook = mock.method(React,'useLayoutEffect',(effect: React.EffectCallback) => { effects.push(effect); });
+  let element: React.ReactElement<React.ComponentProps<typeof MissionOutlet>> | undefined;
+  function Probe() {
+    element = CosmicAdventureWorld({world});
+    return null;
+  }
+  try { renderToStaticMarkup(<Probe/>); } finally { hook.mock.restore(); }
+  assert.ok(element);
+  const { type, key, props } = element;
+  assert.equal(type,MissionOutlet);
+  const node = previous && previous.type === type && previous.key === key ? previous.node : {};
+  const child = outlet(world,true,node,props);
+  let cleanups = effects.map(setup => setup());
+  function cleanup() {
+    for (const release of cleanups) if (release) release();
+    child.unbind();
+  }
+  function replay() {
+    child.replay();
+    cleanups = effects.map(setup => setup());
+  }
+  // Capture the actual Marathi button to check synchronous binding revocation.
+  const language = findLanguageButton(props.children);
+  assert.ok(language);
+  return { type, key, node, cleanup, replay, language };
+}
+
+function findLanguageButton(nodes: React.ReactNode): (() => boolean) | undefined {
+  for (const node of React.Children.toArray(nodes)) {
+    if (!React.isValidElement<{lang?: string; onClick?: () => boolean; children?: React.ReactNode}>(node)) continue;
+    if (node.type === 'button' && node.props.lang === 'mr') return node.props.onClick;
+    const found = findLanguageButton(node.props.children);
+    if (found) return found;
+  }
+}
+
+function activeSolar() {
+  const w = createCosmicWorld(syntheticDemo);
+  assert.ok(binding(w).enter('solar'));
+  const demo = w.snapshot().active!;
+  assert.ok(demo.id === 'solar');
+  const {owner,session,guidance} = demo;
+  owner.act('enter',owner.snapshot());
+  owner.act('loaded',owner.snapshot());
+  assert.ok(session.apply({kind:'planet',value:'Mars'},session.snapshot(),owner.snapshot(),() => true));
+  assert.ok(guidance.apply({kind:'show',id:'example'},guidance.snapshot(),owner.snapshot(),() => true));
+  return {w,demo,owner,session,guidance};
+}
+
+test('controlled renderer rejects a second live root, then allows reuse after unmount', () => {
+  const node = {}, root = createControlledRoot(node);
+  assert.throws(() => createControlledRoot(node),/competing live roots/);
+  root.unmount();
+  createControlledRoot(node).unmount();
+});
+
+test('active worlds replacing one another at the same position isolate live containers', async () => {
+  const a = activeSolar(), b = activeSolar();
+  const first = parent(a.w);
+  const old = owners.get(first.node);
+  assert.ok(old);
+  first.cleanup();
+  first.replay();
+  assert.equal(owners.get(first.node),old);
+  first.cleanup();
+  const second = parent(b.w,first);
+  const next = owners.get(second.node);
+  assert.equal(owners.get(first.node),old);
+  assert.ok(next && old !== next);
+  assert.notEqual(second.node,first.node);
+  assert.equal(first.language(),false);
+  const current = b.w.snapshot();
+  await Promise.resolve();
+  assert.equal(owners.has(first.node),false);
+  assert.equal(a.w.snapshot().mode,'closed');
+  assert.equal(a.owner.snapshot().phase,'disposed');
+  assert.equal(a.guidance.available(),false);
+  assert.equal(b.w.snapshot(),current);
+  assert.equal(owners.get(second.node),next);
+  assert.equal(rendered.get(second.node)?.props.demo,b.demo);
+  assert.ok(b.session.apply({kind:'position',value:1},b.session.snapshot(),b.owner.snapshot(),() => true));
+  assert.ok(second.language());
+  second.cleanup();
+  const translated = parent(b.w,second);
+  assert.equal(translated.node,second.node);
+  await Promise.resolve();
+  assert.equal(owners.get(translated.node),next);
+  assert.equal(rendered.get(second.node)?.props.lang,'mr');
+  assert.equal(b.w.snapshot().active,b.demo);
+  assert.equal(b.session.snapshot().position,1);
+  translated.cleanup();
+  await Promise.resolve();
+  assert.equal(owners.has(second.node),false);
+});
+
+test('same parent and outlet effect replay preserves the exact active Solar session until final cleanup', async () => {
+  const {w,demo,owner,session,guidance} = activeSolar();
+  const view = w.snapshot(), life = owner.snapshot(), draft = session.snapshot(), prompt = guidance.snapshot();
+  const mountedParent = parent(w);
+  const root = owners.get(mountedParent.node);
+  assert.ok(root);
+  const host = rendered.get(mountedParent.node)!;
+  mountedParent.cleanup();
+  assert.equal(mountedParent.language(),false);
+  assert.equal(w.snapshot(),view);
+  mountedParent.replay();
+  await Promise.resolve();
+  assert.equal(w.snapshot(),view);
+  assert.equal(owner.snapshot(),life);
+  assert.equal(owners.get(mountedParent.node),root);
+  const fresh = rendered.get(mountedParent.node)!;
+  assert.notEqual(fresh.props.onExit,host.props.onExit);
+  assert.equal(fresh.props.demo,demo);
+  assert.equal(session.snapshot(),draft);
+  assert.equal(guidance.snapshot(),prompt);
+  assert.ok(guidance.available());
+  assert.ok(session.apply({kind:'position',value:2},draft,life,() => true));
+  mountedParent.cleanup();
+  await Promise.resolve();
+  assert.equal(w.snapshot().mode,'closed');
+  assert.equal(w.snapshot().active,null);
+  assert.equal(owner.snapshot().phase,'disposed');
+  assert.equal(guidance.available(),false);
+  assert.equal(session.snapshot().planet,null);
+  assert.equal(owners.has(mountedParent.node),false);
+});
+
+test('explicit revocation or disposal wins synchronously over pending parent and outlet cleanup', async () => {
+  for (const end of ['revoke','dispose'] as const) {
+    const {w,owner,guidance} = activeSolar();
+    const p = parent(w);
+    p.cleanup();
+    w[end]();
+    const terminal = w.snapshot();
+    assert.equal(terminal.mode,end === 'revoke' ? 'unavailable' : 'closed');
+    assert.equal(owner.snapshot().phase,'disposed');
+    assert.equal(guidance.available(),false);
+    p.replay();
+    await Promise.resolve();
+    assert.equal(w.snapshot(),terminal);
+    assert.equal(owners.has(p.node),false);
+    p.cleanup();
+    await Promise.resolve();
+    assert.equal(w.snapshot(),terminal);
+  }
+});
 
 test('two accessible maps, translated descriptions and explicit unavailable state', () => {
   const a = createCosmicWorld(syntheticDemo), b = createCosmicWorld(syntheticDemo,'mr');
