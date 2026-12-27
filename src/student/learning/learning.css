@@ -7,6 +7,14 @@
   gap: 1rem;
 }
 .myra-learning .study-picker label { display: grid; grid-template-columns: minmax(0,1fr); gap: .25rem; font-weight: 700; }
+.myra-learning .study-chapter-title { display: none; }
+@container (max-width: 26rem) {
+  .myra-learning .study-chapter-title {
+    display: block;
+    margin-block-start: .25rem;
+    overflow-wrap: anywhere;
+  }
+}
 .myra-learning select {
   min-height: 48px;
   width: 100%;

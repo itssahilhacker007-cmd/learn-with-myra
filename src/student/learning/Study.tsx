@@ -20,7 +20,10 @@ export function Picker({ lang, selection, change }: StudyProps) {
   }
   return <div className="study-picker" lang={lang} role="group" aria-label={pair('Choose study material','अभ्यासाचे साहित्य निवडा')[lang]}>
     {field('subject',pair('Subject','विषय')[lang],subjects.map(s => s[0][0].subject[lang]))}
-    {field('chapter',pair('Chapter','धडा')[lang],chapters?.map(c => c[0].chapter[lang]) ?? [])}
+    <div>
+      {field('chapter',pair('Chapter','धडा')[lang],chapters?.map(c => c[0].chapter[lang]) ?? [])}
+      <span className="study-chapter-title">{topics?.[0].chapter[lang]}</span>
+    </div>
     {field('topic',pair('Topic','घटक')[lang],topics?.map(t => t.title[lang]) ?? [])}
   </div>;
 }
