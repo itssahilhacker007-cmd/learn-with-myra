@@ -37,6 +37,109 @@ test('speaking and cancellation require matching active playback', () => {
   }
 });
 
+// Retain the actual button callbacks across commits, sharing the mounted ref.
+function voiceFixture(t: import('node:test').TestContext) {
+  const playing = Object.freeze({ phase: 'playing' as const, turn: 'current' });
+  const current = { current: null };
+  let setup: () => () => void;
+  let cleanup: (() => void) | undefined;
+  t.mock.method(React, 'useRef', () => current);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
+  let memo: { deps: readonly unknown[]; value: unknown } | undefined;
+  t.mock.method(React, 'useMemo', (create: () => unknown, deps: readonly unknown[]) => {
+    if (!memo || deps.some((dep, i) => !Object.is(dep, memo!.deps[i]))) {
+      memo = { deps, value: create() };
+    }
+    return memo.value;
+  });
+  t.mock.method(React, 'useLayoutEffect', (effect: typeof setup) => { setup = effect; });
+
+  function owner() {
+    const output = {
+      state: playing,
+      snapshot: () => output.state,
+      subscribe: () => () => {},
+      stop: t.mock.fn(),
+    };
+    return output;
+  }
+  function commit(output: ReturnType<typeof owner>, turn = 'current') {
+    const view = VoicePresentation({ lang: 'en', output, turn });
+    const children = React.Children.toArray(view.props.children);
+    const button = children.find(child => React.isValidElement(child) && child.type === 'button');
+    assert.ok(React.isValidElement<{ onClick: () => void; disabled: boolean }>(button));
+    assert.equal(button.props.disabled, turn !== output.state.turn);
+    cleanup?.();
+    cleanup = setup();
+    return button.props.onClick;
+  }
+  return { owner, commit, unmount: () => cleanup?.() };
+}
+
+test('FCR-F01 R01 matching active presentation can stop playback', t => {
+  const { owner, commit } = voiceFixture(t);
+  const output = owner();
+  commit(output)();
+  assert.equal(output.stop.mock.callCount(), 1);
+});
+
+test('FCR-F01 R02 turn replacement revokes cancellation with unchanged playback', t => {
+  const { owner, commit } = voiceFixture(t);
+  const output = owner();
+  const stale = commit(output);
+  const disabled = commit(output, 'other');
+  stale();
+  disabled();
+  assert.equal(output.stop.mock.callCount(), 0);
+});
+
+test('FCR-F01 R03 shared snapshot cannot transfer cancellation across owners', t => {
+  const { owner, commit } = voiceFixture(t);
+  const first = owner(), second = owner();
+  const stale = commit(first);
+  commit(second);
+  stale();
+  assert.equal(first.stop.mock.callCount(), 0);
+  assert.equal(second.stop.mock.callCount(), 0);
+});
+
+test('FCR-F01 R04 snapshot replacement blocks cancellation before and after commit', t => {
+  const { owner, commit } = voiceFixture(t);
+  const output = owner();
+  const stale = commit(output);
+  output.state = { ...output.state };
+  stale();
+  commit(output);
+  stale();
+  assert.equal(output.stop.mock.callCount(), 0);
+});
+
+test('FCR-F01 R05 cancellation is single-use and unmount revokes pending callbacks', t => {
+  const { owner, commit, unmount } = voiceFixture(t);
+  const output = owner();
+  const cancel = commit(output);
+  cancel();
+  cancel();
+  assert.equal(output.stop.mock.callCount(), 1);
+  output.state = { ...output.state };
+  const pending = commit(output);
+  unmount();
+  pending();
+  assert.equal(output.stop.mock.callCount(), 1);
+});
+
+test('FCR-F01 R06 returning to identical values grants only fresh cancellation', t => {
+  const { owner, commit } = voiceFixture(t);
+  const output = owner();
+  const stale = commit(output);
+  commit(output, 'other');
+  const fresh = commit(output);
+  stale();
+  assert.equal(output.stop.mock.callCount(), 0);
+  fresh();
+  assert.equal(output.stop.mock.callCount(), 1);
+});
+
 test('interruption, replacement and replay retire timers and listeners', () => {
   let fire: () => void;
   const page = Object.assign(new EventTarget(), { hidden: false });

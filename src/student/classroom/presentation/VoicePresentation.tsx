@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import React from 'react';
 import type { Playback, PlaybackState } from '../../voice/playbackState';
 import { pair, type Language } from './presentationContent';
 
@@ -30,15 +30,17 @@ export function outputStatus(snapshot: PlaybackState, turn?: string) {
 }
 
 export function VoicePresentation({ lang, output, turn }: Props) {
-  const snapshot = useSyncExternalStore(output?.subscribe ?? disconnected, output?.snapshot ?? idle, idle);
+  const snapshot = React.useSyncExternalStore(output?.subscribe ?? disconnected, output?.snapshot ?? idle, idle);
   const status = outputStatus(snapshot, turn);
-  const current = useRef<PlaybackState | null>(null);
-  useLayoutEffect(() => {
-    current.current = snapshot;
+  // A returning turn or shared snapshot must never revive an older handler.
+  const binding = React.useMemo(() => ({ output, snapshot, turn }), [output, snapshot, turn]);
+  const current = React.useRef<typeof binding | null>(null);
+  React.useLayoutEffect(() => {
+    current.current = binding;
     return () => { current.current = null; };
-  }, [snapshot, turn, output]);
+  }, [binding]);
   function cancel() {
-    if (!status.active || !output || current.current !== snapshot || output.snapshot() !== snapshot) return;
+    if (!status.active || !output || current.current !== binding || output.snapshot() !== snapshot) return;
     current.current = null;
     output.stop();
   }
