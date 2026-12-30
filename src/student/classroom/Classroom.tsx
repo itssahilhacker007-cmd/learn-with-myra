@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { Playback } from '../voice/playbackState';
 import type { SessionState } from './sessionState';
 
 import type { PostMessageResponse, RequestTeachingRequest } from '../../../shared/education/contracts.v1';
@@ -66,7 +67,35 @@ export function TeachingResult({ state }: { state: TeachingState }) {
   return <p role="alert">{hint && requested + ' '}{'contentUnavailable' in state && state.contentUnavailable && 'Teaching content is unavailable. '}{messages[state.status]}</p>;
 }
 
-export function Classroom({ state, teacher, back, teaching, practice, activities }: {
+export function SpeechControls({ playback, response }: {
+  playback: Pick<Playback, 'snapshot' | 'subscribe' | 'listen' | 'stop'>; response: PostMessageResponse;
+}) {
+  const state = useSyncExternalStore(playback.subscribe, playback.snapshot, playback.snapshot);
+  const warning = React.useId();
+  if (state.turn !== response.turnId) return null;
+  const active = state.phase === 'requesting' || state.phase === 'decoding' || state.phase === 'playing';
+  const uncertain = response.state === 'uncertain';
+  const status = state.phase === 'requesting' ? 'Preparing English audio…'
+    : state.phase === 'decoding' ? 'Getting audio ready…'
+    : state.phase === 'playing' ? 'Playing in English.'
+    : state.message || (state.disabled ? 'Audio is unavailable. You can still read the explanation.' : '');
+  return <div>
+    {uncertain && <p id={warning}>This explanation has not been verified yet. You can listen to it, but it may contain mistakes.</p>}
+    <div className="classroom-tools">
+      <button type="button" className="secondary" aria-disabled={!!state.disabled}
+        aria-describedby={uncertain ? warning : undefined}
+        onClick={() => {
+          if (state.disabled) return;
+          if (active) playback.stop();
+          else void playback.listen(response.turnId);
+        }}>{active ? 'Stop listening' : 'Listen to explanation in English'}</button>
+      <span role="status" aria-live="polite">{status}</span>
+    </div>
+  </div>;
+}
+
+export function Classroom({ state, teacher, back, teaching, practice, activities, playback }: {
+  playback?: Playback;
   activities?: () => void;
   practice?: () => void;
   state: Extract<SessionState, { status: 'established' }>; teaching?: ReturnType<typeof createTeachingOwner>; teacher: React.ReactNode; back: () => void;
@@ -101,6 +130,7 @@ export function Classroom({ state, teacher, back, teaching, practice, activities
           onClick={() => selected && teaching?.start(selected.conceptId, level)}>Get a hint</button>
       </div> : <p>No concepts are listed for explanation.</p>}
       {result.status !== 'message' && result.status !== 'assessment' && result.status !== 'activity' && <TeachingResult state={result}/>}
+      {result.status === 'delivered' && playback && <SpeechControls playback={playback} response={result.response}/>}
 
     </section></div>
     {result.status === 'activity' && !available && <p role="status">Classroom guidance and Practice are paused.

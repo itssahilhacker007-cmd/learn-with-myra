@@ -2,17 +2,20 @@ import type { ChapterSummary, GetCatalogResponse, GetChapterResponse, SubjectSum
 
 export const destinations = ['Home', 'Subjects', 'Classroom', 'Practice', 'Activities', 'My Progress', 'Settings'] as const;
 export type Destination = typeof destinations[number];
-export type AvailableDestination = 'Home' | 'Subjects' | 'Classroom' | 'Practice' | 'Activities';
-
+export type AvailableDestination = Exclude<Destination, 'Settings'>;
 export const initialDestination: AvailableDestination = 'Home';
 
-export function isAvailable(destination: string, established = false, activities = false): destination is AvailableDestination {
-  return destination === 'Home' || destination === 'Subjects' || (established && (destination === 'Classroom' || destination === 'Practice'
-    || (activities && destination === 'Activities')));
+type Eligibility = { connected?: boolean; activities?: boolean };
+
+export function isAvailable(destination: string, established = false, eligibility: Eligibility = {}): destination is AvailableDestination {
+  if (destination === 'My Progress') return !!eligibility.connected;
+  if (destination === 'Activities') return established && !!eligibility.activities;
+  return destination === 'Home' || destination === 'Subjects' ||
+    (established && (destination === 'Classroom' || destination === 'Practice'));
 }
 
-export function selectDestination(current: AvailableDestination, requested: string, established = false, activities = false): AvailableDestination {
-  return isAvailable(requested, established, activities) ? requested : current;
+export function selectDestination(current: AvailableDestination, requested: string, established = false, eligibility: Eligibility = {}): AvailableDestination {
+  return isAvailable(requested, established, eligibility) ? requested : current;
 }
 
 export type CatalogPage =

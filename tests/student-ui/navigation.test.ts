@@ -46,9 +46,14 @@ test('Practice requires establishment and allows return to classroom', () => {
   assert.equal(isAvailable('Activities', true), false);
 });
 
-test('Activities needs both an established session and an approved activity', () => {
-  assert.equal(isAvailable('Activities', false, true), false);
-  assert.equal(selectDestination('Home', 'Activities', true, false), 'Home');
-  assert.equal(selectDestination('Classroom', 'Activities', true, true), 'Activities');
-  assert.equal(selectDestination('Activities', 'Home', true, true), 'Home');
+test('dashboard connection and supported activity eligibility are independent', () => {
+  for (const established of [false, true]) for (const connected of [false, true]) for (const activities of [false, true]) {
+    const eligibility = { connected, activities };
+    assert.equal(selectDestination('Home', 'My Progress', established, eligibility), connected ? 'My Progress' : 'Home');
+    assert.equal(selectDestination('Home', 'Activities', established, eligibility), established && activities ? 'Activities' : 'Home');
+    assert.equal(selectDestination('My Progress', 'Practice', established, eligibility), established ? 'Practice' : 'My Progress');
+    assert.equal(selectDestination('Activities', 'Home', established, eligibility), 'Home');
+    assert.equal(isAvailable('Classroom', established, eligibility), established);
+    assert.equal(isAvailable('Settings', established, eligibility), false);
+  }
 });

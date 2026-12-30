@@ -84,16 +84,20 @@ export function CatalogResult({ page, state, navigate, retry, actions }: {
   return null;
 }
 
-function LiveRead({ page, client, navigate, actions }: { page: RemotePage; client: EducationClient; navigate: Navigate; actions?: ClassroomActions }) {
+function LiveRead({ page, client, navigate, actions, onAccessLost }: { onAccessLost?: () => void; page: RemotePage; client: EducationClient; navigate: Navigate; actions?: ClassroomActions }) {
   const [state, setState] = useState<ReadState<Result>>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => startRead(signal => loadPage(client, page, signal), setState), [client, page, attempt]);
+  useEffect(() => startRead(signal => loadPage(client, page, signal), result => {
+    if (result.status === 'error' && result.error.kind === 'access') onAccessLost?.();
+    setState(result);
+  }), [client, page, attempt, onAccessLost]);
   return <CatalogResult actions={actions} page={page} state={state} navigate={navigate} retry={() => {
     setState({ status: 'loading' }); setAttempt(current => current + 1);
   }}/>;
 }
 
-export function CatalogExplorer({ page, navigate, home, connection, client, actions }: {
+export function CatalogExplorer({ page, navigate, home, connection, client, actions, onAccessLost }: {
+  onAccessLost?: () => void;
   page: CatalogPage; navigate: Navigate; home: () => void; connection: ConnectionState; client?: EducationClient; actions?: ClassroomActions;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -112,6 +116,6 @@ export function CatalogExplorer({ page, navigate, home, connection, client, acti
       ? 'Student connection unavailable. Reopen the student application.' : 'Waiting for the student connection…'}</p>
       : page.level === 'subject' ? <><h2>Chapters</h2><Options items={page.subject.chapters.map(c => ({ id: c.chapterId, label: c.label }))}
         empty="No chapters are listed for this subject." choose={id => { const next = chooseChapter(page.subject, id); if (next) navigate(next); }}/></>
-      : <div key={key}><LiveRead actions={actions} page={page} client={client} navigate={navigate}/></div>}
+      : <div key={key}><LiveRead onAccessLost={onAccessLost} actions={actions} page={page} client={client} navigate={navigate}/></div>}
   </section>;
 }

@@ -1,0 +1,141 @@
+.myra-class-preview {
+  container-type: inline-size;
+  min-inline-size: 0;
+  padding: clamp(.875rem, 3vw, 2.25rem);
+  border-radius: 1.5rem;
+  background: #FAF8F2;
+  color: #172B43;
+  font: 1.125rem/1.7 system-ui, "Nirmala UI", Mangal, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.myra-class-preview * { box-sizing: border-box; min-inline-size: 0; }
+.myra-class-preview :is(h1,h2,h3,p,figure,ul) { margin: 0; }
+.myra-class-preview :is(h1,h2,h3) { line-height: 1.35; }
+.myra-class-preview h1 { font-size: clamp(1.6rem, 4cqi, 2.5rem); }
+.myra-class-preview h2 { font-size: 1.4rem; }
+.myra-class-preview h3 { font-size: 1.2rem; }
+.myra-class-preview .myra-utilities,
+.myra-class-preview [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .625rem;
+}
+.myra-class-preview .myra-utilities { justify-content: space-between; margin-block-end: 1rem; }
+.myra-class-preview button {
+  min-block-size: 44px;
+  min-inline-size: min(44px, 100%);
+  max-inline-size: 100%;
+  padding: .5rem 1rem;
+  border: 2px solid #12665C;
+  border-radius: .875rem;
+  background: white;
+  color: #12665C;
+  font: 700 1rem/1.5 system-ui, "Nirmala UI", Mangal, sans-serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.myra-class-preview button:hover { background: #e0f3ec; }
+.myra-class-preview button[aria-pressed="true"] {
+  color: white;
+  background: #12665C;
+  text-decoration: underline;
+  text-underline-offset: .25em;
+}
+.myra-class-preview button:focus-visible { outline: 3px solid #94430c; outline-offset: 3px; }
+.myra-class-preview .myra-sample {
+  display: inline-block;
+  border-radius: .65rem;
+  background: #FFF0C2;
+  padding: .2rem .75rem;
+  font-size: .95rem;
+  font-weight: 700;
+  margin-block-end: .625rem;
+}
+.myra-class-preview .myra-context { color: #12665C; font-weight: 700; }
+.myra-class-preview .myra-info { margin-block: .7rem 1rem; }
+.myra-class-preview [role="alert"] { border-inline-start: .3rem solid #94430c; padding-inline-start: .75rem; }
+.myra-class-preview .myra-lesson-layout {
+  display: grid;
+  margin-block-start: 1rem;
+  gap: 1.25rem;
+  align-items: start;
+  grid-template-columns: minmax(0,1fr);
+}
+.myra-class-preview .myra-board progress { max-inline-size: 100%; accent-color: #12665C; }
+.myra-class-preview .myra-views { margin-block-end: 1rem; }
+.myra-class-preview .myra-board {
+  display: grid;
+  gap: 1rem;
+  padding: clamp(.875rem, 3cqi, 2rem);
+  background: white;
+  border: .35rem solid #172B43;
+  border-radius: 1.3rem;
+  box-shadow: 0 .32rem 0 #c9d6d5;
+}
+.myra-class-preview .myra-board h2 { color: #12665C; }
+.myra-class-preview .myra-board p { max-inline-size: 68ch; white-space: pre-wrap; }
+.myra-class-preview .myra-board ul { padding-inline-start: 1.4rem; }
+.myra-class-preview .myra-board li::marker { color: #12665C; }
+.myra-class-preview :is(.myra-goal,.myra-concept) { background: #e3f3ee; padding: .8rem 1rem; border-radius: .9rem; }
+.myra-class-preview .myra-concept { background: #FFF0C2; }
+.myra-class-preview .myra-board strong { display: block; }
+.myra-class-preview .myra-ray { background: #172B43; color: #fff; border-radius: 1rem; padding: .875rem; }
+.myra-class-preview svg { display: block; max-inline-size: 100%; block-size: auto; margin-inline: auto; }
+.myra-class-preview .myra-ray svg { inline-size: min(100%, 30rem); }
+.myra-class-preview figcaption { margin-block-start: .625rem; }
+.myra-class-preview :is(figcaption,footer,.myra-teacher) { font-size: 1rem; }
+.myra-class-preview .myra-teacher {
+  padding: 1rem;
+  border: 1px solid #bfd4cf;
+  border-radius: 1.25rem;
+  background: #f1faf7;
+}
+.myra-class-preview .myra-teacher p { margin-block-start: .625rem; }
+.myra-class-preview .myra-teacher svg { inline-size: min(100%, 8rem); }
+.myra-class-preview .myra-teacher h2 { color: #12665C; }
+@container (min-width: 50rem) {
+  .myra-class-preview .myra-lesson-layout { grid-template-columns: minmax(0, 1fr) minmax(13rem, 24%); }
+  .myra-class-preview .myra-teacher svg { inline-size: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .myra-class-preview * { transition: none; animation: none; }
+  .myra-class-preview progress { display: none; }
+}
+.myra-class-preview .myra-steps { display: grid; gap: .875rem; }
+.myra-class-preview summary {
+  cursor: pointer;
+  color: #12665C;
+  font-weight: 700;
+  min-block-size: 44px;
+  padding-block: .5rem;
+}
+.myra-class-preview summary:focus-visible { outline: 3px solid #94430c; }
+.myra-class-preview .myra-steps ol { padding-inline-start: 1.6rem; }
+.myra-class-preview .myra-voice {
+  border-block-start: 1px solid #bfd4cf;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+}
+.myra-class-preview .myra-voice button { margin-block-start: .625rem; }
+.myra-class-preview .myra-voice button:disabled {
+  cursor: default;
+  background: #e3ebe9;
+  color: #465764;
+  border-color: #708482;
+}
+.myra-class-preview .myra-steps button[aria-disabled="true"] { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
+.myra-class-preview .myra-ray strong { color: #81d7ce; }
+@media (prefers-reduced-motion: no-preference) {
+  .myra-class-preview .myra-ray :is([data-rays="playing"],[data-rays="paused"]) path {
+    stroke-dasharray: 310;
+    animation: myra-trace-light 1.8s linear both;
+  }
+  .myra-class-preview .myra-ray [data-rays="paused"] path { animation-play-state: paused; }
+}
+@keyframes myra-trace-light {
+  from { stroke-dashoffset: 310; }
+  to { stroke-dashoffset: 0; }
+}
