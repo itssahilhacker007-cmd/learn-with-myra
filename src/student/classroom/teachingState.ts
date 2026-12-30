@@ -25,6 +25,16 @@ export function canExplain(status: TeachingState['status']) {
 
 export type ClassroomOperation = TeachingState | ConversationState | AssessmentState | ActivityState;
 
+// Only an explicit session rejection can release a blocked classroom.
+// A retry window closing says nothing about the lifetime of the session.
+export function sessionInactive(state: ClassroomOperation): boolean {
+  if (state.status === 'message') return state.outcome === 'inactive';
+  if (state.status === 'assessment' || state.status === 'activity') {
+    return state.phase === 'inactive' || ('reason' in state && state.reason === 'inactive');
+  }
+  return state.status === 'inactive';
+}
+
 export function canStartOperation(state: ClassroomOperation) {
   if (state.status === 'activity') return state.phase === 'terminal' || state.phase === 'rejected';
   if (state.status === 'assessment') return state.phase === 'graded';

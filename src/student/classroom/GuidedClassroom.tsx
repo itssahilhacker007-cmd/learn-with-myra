@@ -7,7 +7,7 @@ import { Classroom, Delivered } from './Classroom';
 import { instructionOwner } from './instructionState';
 import { TeacherSpace } from './presentation/TeacherSpace';
 import { words } from './presentation/presentationContent';
-import { canStartOperation } from './teachingState';
+import { canStartOperation, sessionInactive } from './teachingState';
 
 const notices = {
   protected_hold:'Guidance is paused. Finish the open question or activity, then refresh.',
@@ -107,6 +107,15 @@ export function GuidedClassroom(props:Props) {
     void active.refresh();
     return ()=>active.dispose();
   },[legacy,blocked,state,client,playback]);
+  if (sessionInactive(operation)) {
+    const mr = state.session.requestedLanguage === 'mr';
+    return <section className="classroom" lang={mr ? 'mr' : 'en'}>
+      <p role="status">{mr ? 'हे सत्र संपले आहे.' : 'This session has ended.'}</p>
+      <button type="button" className="primary" onClick={() => {
+        if (teaching!.snapshot() === operation) props.release();
+      }}>{mr ? 'दुसरा विषय किंवा भाषा निवडा' : 'Choose another topic or language'}</button>
+    </section>;
+  }
   if (legacy || blocked) return <>
     {!blocked && <button className="secondary" onClick={()=>setLegacy(false)}>Return to guided lesson</button>}
     <Classroom {...props}/>

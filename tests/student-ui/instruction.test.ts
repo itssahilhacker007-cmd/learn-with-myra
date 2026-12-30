@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {GuidedClassroom} from '../../src/student/classroom/GuidedClassroom';
+import {createTeachingOwner, sessionInactive} from '../../src/student/classroom/teachingState';
 import {instructionExamples as examples} from '../../fixtures/education/instruction-api.synthetic';
 import {createEducationClient, InstructionError, AssessmentError} from '../../src/student/api/educationClient';
 import {instructionOwner} from '../../src/student/classroom/instructionState';
@@ -18,6 +22,22 @@ const room:Established = {status:'established',session:{sessionId:examples.unini
       references:[],concepts:[],lessonIds:[]}}};
 const signal = new AbortController().signal;
 const unexpected = ():never => assert.fail('unexpected operation');
+
+test('inactive practice can leave the classroom, ambiguous issuance keeps the question protected',async()=>{
+  for (const reason of ['inactive','unconfirmed'] as const) {
+    const client = createEducationClient('test',signal);
+    const teaching = createTeachingOwner(room,{teach:unexpected,answer:unexpected,
+      async question(){throw new AssessmentError(reason);}});
+    await teaching.practice!.issue();
+    const html = renderToStaticMarkup(React.createElement(GuidedClassroom,{
+      state:room,teaching,client,teacher:null,back:unexpected,release:unexpected,practice:unexpected,
+    }));
+    assert.equal(sessionInactive(teaching.snapshot()),reason==='inactive');
+    assert.equal(html.includes('Choose another topic or language'),reason==='inactive');
+    if (reason==='unconfirmed') assert.match(html,/Return to Practice/);
+    teaching.dispose();
+  }
+});
 
 test('canonical launch-protected GET and POST, bounded output and foreign session rejection',async t=>{
   let data:unknown = examples.uninitialized;
