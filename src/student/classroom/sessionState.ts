@@ -5,6 +5,7 @@ import type { CatalogPage } from '../navigation';
 export interface ClassroomContext {
   page: Extract<CatalogPage, { level: 'topic' }>;
   detail: GetTopicResponse;
+  language?: StartSessionResponse['requestedLanguage'];
 }
 
 export function matchesSelection({ page, detail }: ClassroomContext) {
@@ -35,12 +36,15 @@ export function createSessionOwner(client?: Pick<EducationClient, 'createSession
       lifetime.abort();
       publish({ status: 'unavailable' });
     },
+    release(session: StartSessionResponse) {
+      if (state.status === 'established' && state.session === session) publish({status:'idle'});
+    },
     async start(context: ClassroomContext) {
       if (!client || !['idle', 'local', 'rejected'].includes(state.status) || !matchesSelection(context)) return;
       publish({ status: 'pending', context });
       try {
         const session = await client.createSession({
-          topicId: context.detail.topicId, requestedLanguage: 'en', // Current catalog and student interface language.
+          topicId: context.detail.topicId, requestedLanguage: context.language ?? 'en',
         }, lifetime.signal);
         if (!lifetime.signal.aborted) publish({ status: 'established', context, session });
       } catch (error) {

@@ -16,7 +16,7 @@ import { Progress } from './progress/Progress';
 import { createProgressOwner } from './progress/progressState';
 import { Activity } from './activities/Activity';
 import { Practice } from './practice/Practice';
-import { Classroom } from './classroom/Classroom';
+import { GuidedClassroom } from './classroom/GuidedClassroom';
 import { createSessionOwner } from './classroom/sessionState';
 
 const icons = { Home: House, Subjects: BookOpen, Classroom: GraduationCap, Practice: ClipboardList,
@@ -176,6 +176,9 @@ export function StudentApp() {
     </header>
     <div className="student-layout">
       <nav aria-label="Student navigation"><h2>Your workspace</h2><ul>{destinations.map(destination => {
+        if (destination === 'Practice') return <li key={destination}><button type="button" disabled>
+          <ClipboardList aria-hidden="true"/><span>Practice and Question Mode<small>Coming Soon</small></span>
+        </button></li>;
         const Icon = icons[destination];
         return <li key={destination}><button type="button" disabled={!isAvailable(destination, established, eligibility)}
           aria-current={page === destination ? 'page' : undefined} onClick={() => go(destination)}>
@@ -192,6 +195,8 @@ export function StudentApp() {
           </section><TeacherFigure/></div>
           <section className="subject-section"><h2>Subject previews</h2><p>Explore the learning areas planned for your classroom.</p><SubjectCards/></section>
           <section><h2>Coming later</h2><div className="future-grid">
+            {['Quick Revision','Exam Intelligence','Exam Preparation Planner','Practice and Question Mode'].map(label=>
+              <div key={label}><BookOpen aria-hidden="true"/><span><strong>{label}</strong><small>Coming Soon</small></span></div>)}
             <div><Puzzle aria-hidden="true"/><span><strong>More activities</strong><small>Additional learning games are planned.</small></span></div>
           </div></section>
         </> : page === 'My Progress' ? (
@@ -207,9 +212,11 @@ export function StudentApp() {
             <p role="status">Connecting to the classroom…</p>}
         </RetainedScreen>}
         {established && <RetainedScreen screen="Classroom" sessionId={session.session.sessionId} visited={visited} page={page}>
-          <Classroom activities={() => go('Activities')} practice={() => go('Practice')} teaching={teaching?.classroom === session ? teaching : undefined}
-            playback={teaching?.classroom === session ? playback.current : undefined}
-            state={session} teacher={<TeacherFigure/>} back={() => go('Subjects', session.context.page)}/>
+          {page === 'Classroom' && teaching?.classroom === session && connection.client &&
+            <GuidedClassroom client={connection.client} activities={activities ? () => go('Activities') : undefined}
+              practice={() => go('Practice')} teaching={teaching} playback={playback.current}
+              state={session} teacher={<TeacherFigure/>} back={() => go('Subjects', session.context.page)}
+              release={() => {go('Subjects',session.context.page); owner.release(session.session);}}/>}
         </RetainedScreen>}
         <aside className="development"><Info aria-hidden="true"/><div><strong>Internal synthetic development</strong>
           <p>This preview uses example material. Only synthetic learning records are used.</p></div></aside>

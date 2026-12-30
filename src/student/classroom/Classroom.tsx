@@ -14,7 +14,7 @@ const languages = { en: 'English', mr: 'Marathi', mixed: 'Mixed language' };
 const provenance = { unreviewed_ai: 'AI-generated · awaiting educational review', reviewed: 'Reviewed content',
   system_fallback: 'System-provided fallback guidance' };
 
-function Delivered({ response, heading }: { response: PostMessageResponse; heading: string }) {
+export function Delivered({ response, heading }: { response: PostMessageResponse; heading: string }) {
   const lang = response.responseLanguage === 'mixed' ? 'mul' : response.responseLanguage;
   return <article className="teaching-result">
     <h3>{heading}</h3>

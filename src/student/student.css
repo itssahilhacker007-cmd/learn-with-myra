@@ -223,3 +223,11 @@ body:has(.student-shell) { margin: 0; background: #faf8f2; }
 .student-shell .activity > button, .student-shell .activity-intro button { justify-self: start; }
 .student-shell .activity .activity-buttons button:disabled { cursor: default; background: var(--border); color: var(--ink); }
 .student-shell .activity-result p { white-space: pre-wrap; }
+
+.student-shell .guided { padding-inline: 0; }
+.student-shell .guided .myra-board { grid-template-columns: minmax(0,1fr); }
+.student-shell .guided textarea { display: block; width: 100%; padding: .65rem; border-radius: .6rem; font: inherit; }
+.student-shell .guided button:disabled { background: #e3ebe9; color: #465764; border-color: #708482; cursor: default; }
+.student-shell .guided .classroom-tools { margin-top: 1.5rem; }
+.student-shell .guided .myra-board form { display:grid; gap: 1rem; }
+.student-shell .guided .myra-board fieldset { margin: 0; }

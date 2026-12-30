@@ -42,6 +42,7 @@ function Options({ items, empty, choose }: {
 
 export function SessionAction({ context, actions }: { context: ClassroomContext; actions?: ClassroomActions }) {
   const state = actions?.state;
+  const [language,setLanguage] = useState<NonNullable<ClassroomContext['language']>>('en');
   if (state?.status === 'pending') return <p role="status">Creating your classroom session…</p>;
   if (state?.status === 'unconfirmed') return <p role="alert">Session creation could not be confirmed.
     A session may already exist. Another request cannot be sent in this launch.</p>;
@@ -49,8 +50,12 @@ export function SessionAction({ context, actions }: { context: ClassroomContext;
     <button className="primary" type="button" onClick={actions?.open}>Open classroom · {state.context.detail.title}</button></>;
   return <>{(state?.status === 'local' || state?.status === 'rejected') && <p role="alert">
     {state.status === 'local' ? 'The request could not be sent.' : 'The backend declined the session request.'}</p>}
+    <label>Teaching language <select value={language}
+      onChange={e => setLanguage(e.target.value as typeof language)}>
+      <option value="en">English</option><option value="mr">मराठी</option><option value="mixed">English + मराठी</option>
+    </select></label>
     <button className="primary" type="button" disabled={!actions || state?.status === 'unavailable' || !matchesSelection(context)}
-      onClick={() => actions?.start(context)}>Start learning</button></>;
+      onClick={() => actions?.start({...context,language})}>Start learning</button></>;
 }
 
 function TopicDetails({ data, action }: { data: GetTopicResponse; action: React.ReactNode }) {

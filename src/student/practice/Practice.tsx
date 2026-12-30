@@ -7,7 +7,7 @@ import type { AssessmentState } from './assessmentState';
 type Owner = ReturnType<typeof createTeachingOwner>;
 type Actions = NonNullable<Owner['practice']>;
 
-function AnswerForm({ question, submit, previous }: {
+export function AnswerForm({ question, submit, previous }: {
   question: GetQuestionResponse; submit: Actions['submit']; previous?: StudentAnswer;
 }) {
   const [choice, setChoice] = useState('');

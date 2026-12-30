@@ -1,3 +1,4 @@
+import type { InstructionView, PostInstructionRequest } from '../../../shared/education/instruction.v1';
 import { isSpeechWave, MAX_SPEECH_BYTES } from '../voice/wave';
 import { lamp, selectRenderer, supportsLamp } from '../activities/gameRenderers';
 import type { Established } from '../classroom/teachingState';
@@ -434,10 +435,15 @@ async function readSpeechBody(response: Response, signal: AbortSignal, check: ()
         !cache.includes('no-store') || cache.includes('public')) throw invalid;
   } else if (response.ok || !/^application\/json(?:;\s*charset=utf-8)?$/.test(type)) throw invalid;
 
+  return readBoundedBody(response.body, length, limit, invalid, signal, check);
+}
+
+async function readBoundedBody(body: ReadableStream<Uint8Array>, length: string | null, limit: number,
+  invalid: Error, signal: AbortSignal, check: () => void) {
   // One capped buffer even when a peer sends arbitrarily many small chunks.
   const buffer = new Uint8Array(length === null ? limit : Number(length));
   let used = 0;
-  const reader = response.body.getReader();
+  const reader = body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -455,6 +461,47 @@ async function readSpeechBody(response: Response, signal: AbortSignal, check: ()
   } finally {
     signal.removeEventListener('abort', cancel);
     reader.releaseLock();
+  }
+}
+
+const controls = ['start','reply','doubt','help','explain','continue','check','return','finish'];
+export class InstructionError extends Error {
+  constructor(readonly kind: 'clarify' | 'model' | 'access' | 'inactive' | 'refresh' | 'lost' | 'invalid', message = '') {
+    super(message);
+  }
+}
+
+function instructionView(v: unknown, room: Established): v is InstructionView {
+  const {session, context:{detail}} = room;
+  if (!record(v) || !keysWithin(v,['schemaVersion','sessionId','revision','stepId','targetObjectiveId',
+    'progressRevision','controls','resources','display']) || v.schemaVersion !== 1 || v.sessionId !== session.sessionId ||
+    !Number.isSafeInteger(v.revision) || Number(v.revision)<0 || Number(v.revision)>128 ||
+    !Number.isSafeInteger(v.progressRevision) || Number(v.progressRevision)<0 ||
+    !Array.isArray(v.resources) || v.resources.length || !Array.isArray(v.controls) ||
+    v.controls.some(c => !controls.includes(c)) || new Set(v.controls).size !== v.controls.length ||
+    !record(v.display)) return false;
+  const d = v.display;
+  if (v.revision === 0) {
+    if (v.stepId !== null || v.targetObjectiveId !== null || v.controls.some(c => c !== 'start') ||
+      !(d.kind === 'uninitialized' || d.kind === 'notice')) return false;
+  } else if (typeof v.stepId !== 'string' || !v.stepId.startsWith('step:') || !uuid(v.stepId.slice(5)) ||
+    !detail.objectives.some(o => o.objectiveId === v.targetObjectiveId && o.topicId === session.topicId) ||
+    v.controls.includes('start')) return false;
+  switch (d.kind) {
+    case 'uninitialized': return v.revision === 0 && keysWithin(d,['kind']);
+    case 'complete': return !v.controls.length && keysWithin(d,['kind']);
+    case 'notice': return keysWithin(d,['kind','reason']) && ['assessment_recorded','protected_hold',
+      'result_expired','content_unavailable','resource_unavailable','issue_expired'].includes(String(d.reason))
+      && typeof d.reason === 'string';
+    case 'assessment': return !v.controls.length && keysWithin(d,['kind','question']) && questionProjection(d.question,detail);
+    case 'teaching': return keysWithin(d,['kind','response']) && teachingResponse(d.response,session)
+      && !d.response.recommendedAssetId && !d.response.recommendedActivityId;
+    case 'material': return keysWithin(d,['kind','purpose','text','requestedLanguage','actualLanguage','fallback','trust'])
+      && typeof d.purpose === 'string' && ['guide','diagnostic','clue','detail','guided_steps','example',
+        'alternative_explanation','reinforcement'].includes(d.purpose) && text(d.text, 8000)
+      && d.requestedLanguage === session.requestedLanguage && (d.actualLanguage === 'en' || d.actualLanguage === 'mr')
+      && d.fallback === (d.actualLanguage !== d.requestedLanguage) && d.trust === 'synthetic';
+    default: return false;
   }
 }
 
@@ -639,6 +686,60 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async instruction(room: Established, caller: AbortSignal, request?: PostInstructionRequest): Promise<InstructionView> {
+      const {session, context:{detail}} = room;
+      if (!issuedId(session.sessionId,'session') || session.topicId !== detail.topicId || session.state !== 'active')
+        throw new InstructionError('invalid');
+      const signal = AbortSignal.any([caller,lifetime,AbortSignal.timeout(request ? 35_000 : 10_000)]);
+      let body: string | undefined;
+      if (request) {
+        const {clientRequestId, expectedRevision, expectedStepId, command:c} = request;
+        if (!uuid(clientRequestId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+          (expectedRevision === 0 ? expectedStepId !== null || c.kind !== 'start' :
+            !expectedStepId?.startsWith('step:') || !uuid(expectedStepId.slice(5)) || c.kind === 'start') ||
+          !controls.includes(c.kind) || (c.kind === 'start' && !detail.objectives.some(o => o.objectiveId === c.objectiveId)) ||
+          ((c.kind === 'reply' || c.kind === 'doubt') && !validMessageText(c.text))) throw new InstructionError('invalid');
+        const command = c.kind === 'start' ? {kind:c.kind,objectiveId:c.objectiveId} :
+          c.kind === 'reply' || c.kind === 'doubt' ? {kind:c.kind,text:c.text} : {kind:c.kind};
+        body = JSON.stringify({clientRequestId,expectedRevision,expectedStepId,command});
+        if (new TextEncoder().encode(body).length > 8192) throw new InstructionError('invalid');
+      }
+      signal.throwIfAborted();
+      let status: number | undefined;
+      try {
+        const response = await fetch('/api/education/v1/sessions/'+session.sessionId+'/instruction',{
+          method:body ? 'POST':'GET', mode:'same-origin', cache:'no-store', redirect:'error', signal,
+          headers:{'x-myra-student-launch':capability,...(body && {'Content-Type':'application/json'})}, ...(body && {body}),
+        });
+        status = response.status;
+        if (status === 401 || status === 403) {
+          void response.body?.cancel().catch(()=>{});
+          throw new InstructionError('access');
+        }
+        const invalid = new InstructionError('invalid');
+        const length = response.headers.get('content-length');
+        if (!response.body || response.redirected || (length !== null && (!/^\d+$/.test(length) || Number(length)>32768))
+          || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type') ?? '')) {
+          void response.body?.cancel().catch(()=>{});
+          throw invalid;
+        }
+        const bytes = await readBoundedBody(response.body,length,32768,invalid,signal,()=>signal.throwIfAborted())
+          .catch(error => { void response.body?.cancel().catch(()=>{}); throw error; });
+        signal.throwIfAborted();
+        const data: unknown = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+        if (status === 200 && instructionView(data,room)) return data;
+        const error = record(data) && record(data.error) ? data.error : {};
+        if (status === 422 && error.code === 'CONTENT_UNAVAILABLE' && text(error.message,500))
+          throw new InstructionError('clarify',error.message as string);
+        if (status === 504 || (status === 503 && error.code === 'MODEL_UNAVAILABLE')) throw new InstructionError('model');
+        if (status === 409 && error.code === 'SESSION_NOT_ACTIVE') throw new InstructionError('inactive');
+        throw new InstructionError('refresh');
+      } catch (error) {
+        if (error instanceof InstructionError) throw error;
+        throw new InstructionError(request && error instanceof TypeError && !signal.aborted &&
+          (status === undefined || status === 200) ? 'lost' : 'refresh');
+      }
+    },
     async speech(sessionId: StartSessionResponse['sessionId'], input: SpeechRequest, caller: AbortSignal,
       current: () => boolean): Promise<Uint8Array> {
       const started = performance.now();
