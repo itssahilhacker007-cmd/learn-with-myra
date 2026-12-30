@@ -44,10 +44,14 @@ export class TeachingEngine {
     const activityCandidates = approvedCandidates(context.activityCandidates, request);
     const questionCandidates = approvedQuestions(context.questionCandidates, request);
     const boundedContext = { ...context, assetCandidates, activityCandidates, questionCandidates };
-    const { systemInstruction, userPayload, schema } = buildPrompt(boundedContext, request, decision, evidence);
+    const { systemInstruction, userPayload, schema, choices } = buildPrompt(boundedContext, request, decision, evidence);
+    if (choices?.length === 0) return fallback(context, 'unavailable');
     try {
+      signal?.throwIfAborted();
       const raw = await this.model.generate(systemInstruction, userPayload, signal, schema);
       const draft = parseModelDraft(raw, decision, assetCandidates.length, activityCandidates.length, questionCandidates.length);
+      signal?.throwIfAborted();
+      if (choices && !choices.includes(draft.explanation)) return fallback(context, 'uncertain');
       const wording = [draft.explanation, draft.hintText].filter(Boolean).join(' ');
       const responseLanguage = checkDeliveredLanguage(wording, draft.responseLanguage);
       if (!responseLanguage) return fallback(context, 'uncertain');

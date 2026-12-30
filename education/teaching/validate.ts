@@ -3,7 +3,7 @@ import { obviousPromptInjection, obviousUnsafeOrOverride } from './policy';
 import type { ModelDraft, StrategyDecision, TeachingCandidate, TeachingContext, TeachingQuestionCandidate, TeachingRequest } from './types';
 
 const BASE_DRAFT_KEYS = ['explanation', 'responseLanguage'];
-const MARATHI_MARKER = /(?:आहे|आणि|नाही|करा|पहा|चला|मध्ये|काय|धडा|मदत|म्हणजे|अर्धा|समान)/u;
+const MARATHI_MARKER = /(?:आहे|आणि|नाही|करा|पहा|चला|मध्ये|काय|धडा|मदत|म्हणजे|अर्धा|समान|उजळते|नमुन्यात|दिव्याकडे)/u;
 
 export function validateTeachingContext(context: TeachingContext, request: TeachingRequest): void {
   const topicId = context.session.topicId;

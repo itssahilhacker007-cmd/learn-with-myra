@@ -341,3 +341,21 @@ test('9B requires explicit backend comparison mode and the inference lock spans 
   await comparison.generate('trusted', 'synthetic');
   assert.deepEqual(calls, ['qwen3.5:4b', 'qwen3.5:9b']);
 });
+
+test('P5-R1 generic repeat retains the sole fact, while a second eligible statement takes priority',async()=>{
+  const c=context();
+  const previousExplanation=c.evidence[0].text;
+  const guided={...request(),guided:{move:'direct' as const,previousExplanation}};
+  const engine=new TeachingEngine({async generate(_,payload){
+    return draft({explanation:JSON.parse(payload).choices[0]});
+  }});
+  const repeat=await engine.teach(c,guided);
+  assert.ok(repeat.explanation.startsWith(previousExplanation));
+  assert.match(repeat.explanation,/Which part/);
+  const extra='A whole has two equal parts in this example.';
+  c.evidence.push({...c.evidence[0],text:extra});
+  assert.equal((await engine.teach(c,guided)).explanation,extra);
+  const rejected=await new TeachingEngine(model(draft({explanation:'Try describing one part in your own words.'})))
+    .teach(c,guided);
+  assert.equal(rejected.explanationReview,'system_fallback');
+});
