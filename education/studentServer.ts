@@ -10,6 +10,8 @@ import { IdentityError, SyntheticIdentityResolver } from './storage/identity';
 import { createSyntheticLearner } from './storage/learnerRepo';
 import { LearningService } from './storage/learningService';
 import { AssessmentService } from './assessment/service';
+import { ReadyTeachingModel } from './teaching/readiness';
+import { TeachingEngine } from './teaching/engine';
 import { CurriculumTeachingService } from './curriculum/teachingService';
 import { AssetCatalog } from './assets/catalog';
 import { EducationalActivityCatalog } from './activities/catalog';
@@ -31,6 +33,8 @@ export interface StudentServerOptions {
     provisionSyntheticLearner?: boolean; clock?: () => number;
     voice?: { stt?:Recognizer; tts?:Synthesizer };
     teacher?: CurriculumTeachingService;
+    /** Explicit runtime opt-in. Injected teachers and previews never activate preparation. */
+    localModel?: ReadyTeachingModel;
   };
 }
 
@@ -54,6 +58,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
   const staticDir = path.resolve(options.staticDir ?? defaultStaticDir);
   let db: StudentDatabase | undefined;
   let services: EducationApiServices | undefined;
+  const localModel = options.syntheticApi?.teacher ? undefined : options.syntheticApi?.localModel;
   const activeInference = new Set<AbortController>();
   const voice={runtime:new VoiceRuntime(), turns:new TurnRegistry(options.syntheticApi?.clock), tts:new WindowsSpeech(), ...options.syntheticApi?.voice};
   if (options.syntheticApi) {
@@ -86,7 +91,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
       services = { ...catalog, db, identity, learning, ledger, clock,
         assessmentService: new AssessmentService(db, learning, catalog.assessment),
         assets, activityService: new EducationalActivityService(db, learning, activities),
-        teacher: config.teacher ?? new CurriculumTeachingService(catalog.index) };
+        teacher: config.teacher ?? new CurriculumTeachingService(catalog.index, new TeachingEngine(localModel)) };
     } catch (error) { db.close(); throw error; }
   }
 
@@ -140,10 +145,12 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
         server.off('error', startupError);
         const address = server.address();
         if (!address || typeof address === 'string') return reject(new Error('Student listener address unavailable.'));
+        localModel?.prepare();
         resolve(`http://127.0.0.1:${address.port}`);
       });
     }),
     close: async () => {
+      localModel?.stop();
       voice.turns.clear();
       const stopping=voice.runtime.close();
       return new Promise<void>((resolve, reject) => {
@@ -158,6 +165,7 @@ export function createStudentServer(options: StudentServerOptions = {}): Student
 
 if (process.env.MYRA_STUDENT_RUN === '1') {
   const syntheticApi = process.env.MYRA_STUDENT_SYNTHETIC_API === '1' ? {
+    localModel: new ReadyTeachingModel(),
     studentDataDir: process.env.MYRA_STUDENT_DATA_DIR ?? '',
     bindingKey: process.env.MYRA_STUDENT_SYNTHETIC_BINDING ?? '',
     identitySecret: new TextEncoder().encode(process.env.MYRA_STUDENT_SYNTHETIC_IDENTITY_SECRET ?? ''),
