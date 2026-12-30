@@ -1,4 +1,14 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createStudentServer } from '../education/studentServer';
+import { instructionBody } from '../fixtures/education/instruction-api.synthetic';
+import { CurriculumTeachingService } from '../education/curriculum/teachingService';
+import { syntheticApiCatalog } from '../fixtures/education/api.synthetic';
+import { ReadyTeachingModel } from '../education/teaching/readiness';
+import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import test from 'node:test';
 import { EducationError, EducationalChatService, LocalOllamaProvider, type EducationalProvider } from '../education/teacher';
@@ -98,18 +108,38 @@ test('both Ollama requests reject redirects without contacting the redirect targ
   }
 });
 
-test('enabled environment proxy mode fails closed before any request', async () => {
-  const previous = process.env.NODE_USE_ENV_PROXY;
-  let calls = 0;
-  process.env.NODE_USE_ENV_PROXY = '1';
-  try {
-    const service = new EducationalChatService(new LocalOllamaProvider(async () => { calls++; return tags(); }));
-    await assert.rejects(service.chat({ message: 'Synthetic question' }), (error: EducationError) => error.code === 'PROXY_CONFIGURED');
-    assert.equal(calls, 0);
-  } finally {
-    if (previous === undefined) delete process.env.NODE_USE_ENV_PROXY;
-    else process.env.NODE_USE_ENV_PROXY = previous;
-  }
+test('residency checks use bounded loopback transport and reject redirects', async () => {
+  const signal = new AbortController().signal;
+  let result = tags();
+  const provider = new LocalOllamaProvider(async (url, init) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/ps');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.signal, signal);
+    return result;
+  });
+  assert.equal(await provider.resident(signal), true);
+  result = Response.json({models:[{name:'qwen3.5:9b'}]});
+  assert.equal(await provider.resident(signal), false);
+  result = new Response(null, {status:404});
+  assert.equal(await provider.resident(signal), undefined);
+  result = new Response(null, {status:302});
+  await assert.rejects(provider.resident(signal), {code:'OLLAMA_UNAVAILABLE'});
+  result = new Response(' '.repeat(65537));
+  await assert.rejects(provider.resident(signal), /byte limit/);
+});
+
+test('enabled environment proxy mode fails closed before any request', () => {
+  // Enable proxy mode only in this child. Never change the host environment.
+  execFileSync(process.execPath, ['--import', 'tsx', '-e', `
+    const assert = require('node:assert/strict');
+    const {LocalOllamaProvider} = require('./education/teacher.ts');
+    const provider = new LocalOllamaProvider(() => assert.fail('unexpected transport call'));
+    (async () => {
+      const signal = new AbortController().signal;
+      await assert.rejects(provider.resident(signal), {code:'PROXY_CONFIGURED'});
+      await assert.rejects(provider.generate('qwen3.5:4b', [], signal), {code:'PROXY_CONFIGURED'});
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `], { env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, timeout: 10000 });
 });
 
 test('timeout and caller cancellation abort inference and release the concurrency lock', async () => {
@@ -247,4 +277,62 @@ test('empty streamed chunks do not prevent bounded JSON reading', async () => {
   };
   const result = await new EducationalChatService(new LocalOllamaProvider(fetcher)).chat({ message: 'Synthetic question' });
   assert.equal(result.explanation, 'Synthetic explanation.');
+});
+
+// Separate loopback runtime integration. No Ollama transport.
+test('listener and reviewed navigation remain available during preparation without committing failed generation', { timeout: 10000 }, async t => {
+  let calls = 0;
+  let aborted = 0;
+  let started!: () => void;
+  const warming = new Promise<void>(resolve => { started = resolve; });
+  const model = new ReadyTeachingModel({
+    async resident() { return false; },
+    async generate(_model, _messages, signal) {
+      calls++;
+      started();
+      return new Promise<never>((_, reject) => {
+        signal!.addEventListener('abort', () => { aborted++; reject(signal!.reason); }, {once:true});
+      });
+    },
+  });
+  const dir = await mkdtemp(path.join(tmpdir(),'myra-readiness-'));
+  const config = { studentDataDir: path.join(dir,'Learn with MYRA Student'), localModel:model,
+    bindingKey:'test', identitySecret:Buffer.alloc(32,1), ledgerSecret:Buffer.alloc(32,2), provisionSyntheticLearner:true };
+  const server = createStudentServer({port:0,syntheticApi:config});
+  t.after(async () => {
+    if (server.server.listening) await server.close();
+    await rm(dir,{recursive:true,force:true});
+  });
+  const base = await server.listen() + '/api/education/v1/sessions';
+  await warming;
+  const headers = {'x-myra-student-launch':server.capability,'content-type':'application/json'};
+  const post = (url:string,input:unknown) => fetch(url,{method:'POST',headers,body:JSON.stringify(input)});
+  const session = await (await post(base,{requestedLanguage:'en',topicId:'demo:topic:lamp-globe-model'})).json();
+  const route = base+'/'+session.sessionId+'/instruction';
+  const read = async () => (await fetch(route,{headers})).json();
+  const guide = await (await post(route,instructionBody(await read(),
+    {kind:'start',objectiveId:'demo:objective:describe-light'},randomUUID()))).json();
+  assert.equal(guide.display.kind,'material');
+  const failure = await post(route,instructionBody(guide,{kind:'doubt',text:'Which side is lit?'},randomUUID()));
+  assert.equal(failure.status,503);
+  assert.equal((await failure.json()).error.code,'MODEL_UNAVAILABLE');
+  assert.deepEqual(await read(),guide);
+  const example = await (await post(route,instructionBody(guide,{kind:'doubt',text:'Give another example.'},randomUUID()))).json();
+  assert.equal(example.display.purpose,'example');
+  assert.equal(example.progressRevision,0);
+  assert.equal(calls,1);
+  await server.close();
+  assert.equal(model.state,'stopped');
+  assert.equal(aborted,1);
+
+  const unused = new ReadyTeachingModel({
+    async resident() { calls++; return false; },
+    async generate() { throw Error('Unexpected preparation'); },
+  });
+  const injected = createStudentServer({port:0,syntheticApi:{...config,localModel:unused,
+    teacher:new CurriculumTeachingService(syntheticApiCatalog().index)}});
+  await injected.listen();
+  await injected.close();
+  assert.equal(unused.state,'idle');
+  assert.equal(calls,1);
 });

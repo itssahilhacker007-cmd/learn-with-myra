@@ -18,7 +18,7 @@ export class ReadyTeachingModel implements TeachingModel {
   private lastSuccess = 0;
   private recovery?: NodeJS.Timeout;
 
-  constructor(private readonly provider = new LocalOllamaProvider(),
+  constructor(private readonly provider: Pick<LocalOllamaProvider, 'resident' | 'generate'> = new LocalOllamaProvider(),
     private readonly now = () => performance.now()) {
     this.model = new LocalTeachingModel(provider);
   }

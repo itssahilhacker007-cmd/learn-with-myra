@@ -7,7 +7,7 @@ let teachingInferenceBusy = false;
 export class LocalTeachingModel implements TeachingModel {
   private readonly model: 'qwen3.5:4b' | 'qwen3.5:9b';
   constructor(
-    private readonly provider: LocalOllamaProvider = new LocalOllamaProvider(),
+    private readonly provider: Pick<LocalOllamaProvider, 'generate'> = new LocalOllamaProvider(),
     options: { comparisonModel?: boolean } = {},
   ) {
     this.model = options.comparisonModel === true ? 'qwen3.5:9b' : DEFAULT_MODEL;
