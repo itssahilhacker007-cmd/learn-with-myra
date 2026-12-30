@@ -2,7 +2,7 @@ import type { Express, Request, Response } from 'express';
 import { composeSignal } from '../shared/composeSignal';
 
 const OLLAMA_ORIGIN = 'http://127.0.0.1:11434';
-const DEFAULT_MODEL = 'qwen3.5:4b';
+export const DEFAULT_MODEL = 'qwen3.5:4b';
 const ALLOWED_MODELS = new Set([DEFAULT_MODEL, 'qwen3.5:9b']);
 const TEACHER_INSTRUCTION = 'You are a patient teacher helping a Standard 5 learner. Explain clearly, use age-appropriate examples, and say when you are unsure. Reply in the language requested by the learner.';
 
@@ -74,13 +74,33 @@ export interface EducationalProvider {
 export class LocalOllamaProvider implements EducationalProvider {
   constructor(private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 120_000) {}
 
-  async generate(model: string, messages: EducationalMessage[], callerSignal?: AbortSignal, options?: LocalGenerationOptions): Promise<EducationalResult> {
+  private checkProxy(): void {
     // Node can proxy fetch() when this opt-in is enabled. Fail closed rather than
     // allowing a local model request to travel through an environment proxy.
     if (process.env.NODE_USE_ENV_PROXY === '1' || process.env.NODE_OPTIONS?.includes('--use-env-proxy')
       || process.execArgv.includes('--use-env-proxy')) {
       throw new EducationError('PROXY_CONFIGURED', 'Local model requests cannot use environment proxy mode.', 503);
     }
+  }
+
+  /** A residency snapshot is advisory. Only a successful chat proves readiness. */
+  async resident(signal: AbortSignal): Promise<boolean | undefined> {
+    this.checkProxy();
+    const response = await this.fetcher(`${OLLAMA_ORIGIN}/api/ps`, {
+      signal, redirect: 'error',
+    });
+    if (!response.ok) {
+      cancelResponseBody(response);
+      if ([404, 405, 501].includes(response.status)) return undefined;
+      throw new EducationError('OLLAMA_UNAVAILABLE', 'Local model status unavailable.', 503);
+    }
+    const data = await readBoundedJson(response, MAX_TAGS_BODY_BYTES, signal) as { models?: { name?: string }[] };
+    if (!Array.isArray(data?.models)) throw new EducationError('INVALID_RESPONSE', 'Invalid model status.', 502);
+    return data.models.some(item => item?.name === DEFAULT_MODEL);
+  }
+
+  async generate(model: string, messages: EducationalMessage[], callerSignal?: AbortSignal, options?: LocalGenerationOptions): Promise<EducationalResult> {
+    this.checkProxy();
     const started = Date.now();
     const { signal, timedOut, cancelledByCaller, cleanup } = composeSignal({ signal: callerSignal, timeoutMs: this.timeoutMs });
     try {

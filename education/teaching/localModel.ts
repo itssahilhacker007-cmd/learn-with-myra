@@ -1,4 +1,4 @@
-import { EducationError, LocalOllamaProvider } from '../teacher';
+import { DEFAULT_MODEL, EducationError, LocalOllamaProvider } from '../teacher';
 import type { TeachingModel } from './types';
 
 let teachingInferenceBusy = false;
@@ -10,10 +10,10 @@ export class LocalTeachingModel implements TeachingModel {
     private readonly provider: LocalOllamaProvider = new LocalOllamaProvider(),
     options: { comparisonModel?: boolean } = {},
   ) {
-    this.model = options.comparisonModel === true ? 'qwen3.5:9b' : 'qwen3.5:4b';
+    this.model = options.comparisonModel === true ? 'qwen3.5:9b' : DEFAULT_MODEL;
   }
 
-  async generate(systemInstruction: string, userPayload: string, signal?: AbortSignal, schema?: Record<string, unknown>): Promise<string> {
+  async generate(systemInstruction: string, userPayload: string, signal?: AbortSignal, schema?: Record<string, unknown>, maxOutputTokens = 512): Promise<string> {
     if (!systemInstruction || systemInstruction.length > 6_000 || !userPayload || userPayload.length > 10_000) {
       throw new EducationError('INVALID_REQUEST', 'The teaching context is too large.', 400);
     }
@@ -21,7 +21,7 @@ export class LocalTeachingModel implements TeachingModel {
     teachingInferenceBusy = true;
     try {
       const result = await this.provider.generate(this.model, [{ role: 'user', content: userPayload }], signal,
-        { systemInstruction, maxOutputTokens: 512, format: schema });
+        { systemInstruction, maxOutputTokens, format: schema });
       return result.explanation;
     } finally {
       teachingInferenceBusy = false;
