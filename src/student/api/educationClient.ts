@@ -1,7 +1,9 @@
+import type { InstructionView, PostInstructionRequest } from '../../../shared/education/instruction.v1';
+import { isSpeechWave, MAX_SPEECH_BYTES } from '../voice/wave';
 import { lamp, selectRenderer, supportsLamp } from '../activities/gameRenderers';
 import type { Established } from '../classroom/teachingState';
 import type { StartActivityRequest, StartActivityResponse, CompleteActivityRequest, CompleteActivityResponse,
-  QuestionDelivery, GetQuestionRequest, GetQuestionResponse, StudentAnswer, SubmitAnswerRequest,
+  QuestionDelivery, GetProgressRequest, GetProgressResponse, GetQuestionRequest, GetQuestionResponse, StudentAnswer, SubmitAnswerRequest,
   SubmitAnswerResponse } from '../../../shared/education/contracts.v1';
 import type { CatalogId, CatalogKind, CurriculumReference, GetCatalogRequest, GetCatalogResponse,
   GetChapterRequest, GetChapterResponse, GetTopicRequest, GetTopicResponse, StartSessionRequest, StartSessionResponse,
@@ -43,6 +45,45 @@ function reviewTime(value: unknown): boolean {
     && Number.isFinite(Date.parse(value));
 }
 
+// Public curriculum IDs can exceed the suffix limit of outgoing route parameters.
+function progressId(value: unknown, kind: 'objective' | 'activity'): value is string {
+  return typeof value === 'string' && value.length <= 160
+    && /^[a-z][a-z0-9-]{0,31}:(objective|activity):[a-z0-9][a-z0-9-]*$/.test(value)
+    && value.split(':')[1] === kind;
+}
+
+function progressResponse(value: unknown): value is GetProgressResponse {
+  if (!record(value) || !keysWithin(value, ['revision', 'objectives', 'unlockedActivityIds'])
+    || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0
+    || !Array.isArray(value.objectives) || value.objectives.length > 256
+    || !Array.isArray(value.unlockedActivityIds)) return false;
+  const seen = new Set<string>();
+  for (const row of value.objectives) {
+    if (!record(row) || !keysWithin(row, ['objectiveId', 'state'])
+      || !progressId(row.objectiveId, 'objective') || seen.has(row.objectiveId)
+      || typeof row.state !== 'string' || !['not_started', 'in_progress', 'practiced', 'mastered'].includes(row.state)) return false;
+    seen.add(row.objectiveId);
+  }
+  return value.unlockedActivityIds.every(item => progressId(item, 'activity'))
+    && new Set(value.unlockedActivityIds).size === value.unlockedActivityIds.length;
+}
+
+export class ProgressError extends Error {
+  constructor(readonly kind: 'local' | 'request' | 'launch' | 'learner' | 'missing' | 'unavailable'
+    | 'temporary' | 'invalid' | 'network' | 'timeout' | 'cancelled') { super(kind); }
+}
+
+function progressFailure(status: number, body: unknown): ProgressError {
+  const error = record(body) && record(body.error) ? body.error : undefined;
+  if (status === 401 || status === 403) return new ProgressError(
+    status === 403 && error?.code === 'SERVICE_UNAVAILABLE' ? 'learner' : 'launch');
+  if (status === 400) return new ProgressError('request');
+  if (status === 404 && error?.code === 'UNKNOWN_ID') return new ProgressError('missing');
+  if (status === 503 && error?.code === 'SERVICE_UNAVAILABLE' && error.message === 'Progress is unavailable.')
+    return new ProgressError('temporary');
+  return new ProgressError(status === 504 ? 'timeout' : 'unavailable');
+}
+
 function catalog(v: unknown): v is GetCatalogResponse {
   return record(v) && Array.isArray(v.subjects) && v.subjects.every(s => record(s)
     && id(s.subjectId, 'subject') && text(s.label) && Array.isArray(s.chapters)
@@ -52,7 +93,7 @@ function catalog(v: unknown): v is GetCatalogResponse {
 function chapter(v: unknown): v is GetChapterResponse {
   return record(v) && id(v.chapterId, 'chapter') && id(v.subjectId, 'subject') && text(v.title)
     && Array.isArray(v.topics) && v.topics.every(t => record(t) && id(t.topicId, 'topic')
-      && text(t.title) && Array.isArray(t.objectiveIds) && t.objectiveIds.every(o => id(o, 'objective')));
+      && text(t.title) && Array.isArray(t.objectiveIds) && t.objectiveIds.every(o => id(o, 'objective') || progressId(o, 'objective')));
 }
 
 function reference(v: unknown): v is CurriculumReference {
@@ -73,7 +114,7 @@ function topic(v: unknown): v is GetTopicResponse {
       && id(c.conceptId, 'concept') && text(c.label))
     && new Set(v.concepts.map(c => c.conceptId)).size === v.concepts.length
     && Array.isArray(v.objectives) && v.objectives.every(o => record(o) && o.topicId === v.topicId
-      && id(o.objectiveId, 'objective') && text(o.description))
+      && (id(o.objectiveId, 'objective') || progressId(o.objectiveId, 'objective')) && text(o.description))
     && Array.isArray(v.lessonIds) && v.lessonIds.every(l => id(l, 'lesson'))
     && Array.isArray(v.references) && v.references.every(r => reference(r) && r.chapterId === v.chapterId);
 }
@@ -346,6 +387,124 @@ export function answerRemaining(clock: MessageRecoveryClock) {
   return 45_000 - Math.max(performance.now() - clock.started, Date.now() - clock.wallStart);
 }
 
+export type SpeechRequest = Readonly<Pick<RequestTeachingResponse, 'turnId'>>;
+
+export class SpeechError extends Error {
+  constructor(readonly kind: 'invalid' | 'access' | 'inactive' | 'content' | 'busy' | 'service' |
+    'transport' | 'timeout' | 'cancelled' | 'media' | 'unexpected') { super(kind); }
+}
+
+function speechFailure(status: number, bytes: Uint8Array): SpeechError {
+  const unknown = new SpeechError('unexpected');
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch { return unknown; }
+  if (!record(value) || !keysWithin(value, ['error']) || !record(value.error) ||
+      !keysWithin(value.error, ['code', 'message']) || !text(value.error.message, 500)) return unknown;
+  const code = value.error.code;
+  if ([400, 413, 415].includes(status) && code === 'INVALID_REQUEST') return new SpeechError('invalid');
+  if (((status === 401 || status === 403) && code === 'ACCESS_DENIED') ||
+      (status === 403 && code === 'SERVICE_UNAVAILABLE')) return new SpeechError('access');
+  if (status === 404 && code === 'UNKNOWN_ID') return new SpeechError('invalid');
+  if (status === 409 && code === 'SESSION_NOT_ACTIVE') return new SpeechError('inactive');
+  if (status === 409 && code === 'BUSY') return new SpeechError('busy');
+  if (status === 503 && code === 'CONTENT_UNAVAILABLE') return new SpeechError('content');
+  if (status === 503 && code === 'SERVICE_UNAVAILABLE') return new SpeechError('service');
+  if (status === 504 && code === 'TIMEOUT') return new SpeechError('timeout');
+  return unknown;
+}
+
+async function readSpeechBody(response: Response, signal: AbortSignal, check: () => void) {
+  const audio = response.status === 200;
+  const invalid = new SpeechError(audio ? 'media' : 'unexpected');
+  const limit = audio ? MAX_SPEECH_BYTES : 4096;
+  const type = response.headers.get('content-type')?.toLowerCase() ?? '';
+  const length = response.headers.get('content-length');
+  const encoding = response.headers.get('content-encoding');
+  const language = response.headers.get('content-language');
+  if (!response.body || response.redirected || response.headers.has('content-range') ||
+      (encoding !== null && encoding.toLowerCase() !== 'identity') ||
+      (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))) throw invalid;
+  if (audio) {
+    const policy = response.headers.get('cache-control');
+    // The speech route uses unquoted directives. Commas inside quotes are not separators.
+    if (!policy || policy.includes('"')) throw invalid;
+    const cache = policy.toLowerCase().split(',').map(item => item.trim());
+    if (type !== 'audio/wav' || language?.toLowerCase() !== 'en-us' ||
+        !cache.includes('no-store') || cache.includes('public')) throw invalid;
+  } else if (response.ok || !/^application\/json(?:;\s*charset=utf-8)?$/.test(type)) throw invalid;
+
+  return readBoundedBody(response.body, length, limit, invalid, signal, check);
+}
+
+async function readBoundedBody(body: ReadableStream<Uint8Array>, length: string | null, limit: number,
+  invalid: Error, signal: AbortSignal, check: () => void) {
+  // One capped buffer even when a peer sends arbitrarily many small chunks.
+  const buffer = new Uint8Array(length === null ? limit : Number(length));
+  let used = 0;
+  const reader = body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      check();
+      const chunk = await reader.read();
+      check();
+      if (chunk.done) break;
+      if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - used) throw invalid;
+      buffer.set(chunk.value, used);
+      used += chunk.value.byteLength;
+    }
+    if (length !== null && used !== buffer.length) throw invalid;
+    return buffer.subarray(0, used);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
+const controls = ['start','reply','doubt','help','explain','continue','check','return','finish'];
+export class InstructionError extends Error {
+  constructor(readonly kind: 'clarify' | 'model' | 'access' | 'inactive' | 'refresh' | 'lost' | 'invalid', message = '') {
+    super(message);
+  }
+}
+
+function instructionView(v: unknown, room: Established): v is InstructionView {
+  const {session, context:{detail}} = room;
+  if (!record(v) || !keysWithin(v,['schemaVersion','sessionId','revision','stepId','targetObjectiveId',
+    'progressRevision','controls','resources','display']) || v.schemaVersion !== 1 || v.sessionId !== session.sessionId ||
+    !Number.isSafeInteger(v.revision) || Number(v.revision)<0 || Number(v.revision)>128 ||
+    !Number.isSafeInteger(v.progressRevision) || Number(v.progressRevision)<0 ||
+    !Array.isArray(v.resources) || v.resources.length || !Array.isArray(v.controls) ||
+    v.controls.some(c => !controls.includes(c)) || new Set(v.controls).size !== v.controls.length ||
+    !record(v.display)) return false;
+  const d = v.display;
+  if (v.revision === 0) {
+    if (v.stepId !== null || v.targetObjectiveId !== null || v.controls.some(c => c !== 'start') ||
+      !(d.kind === 'uninitialized' || d.kind === 'notice')) return false;
+  } else if (typeof v.stepId !== 'string' || !v.stepId.startsWith('step:') || !uuid(v.stepId.slice(5)) ||
+    !detail.objectives.some(o => o.objectiveId === v.targetObjectiveId && o.topicId === session.topicId) ||
+    v.controls.includes('start')) return false;
+  switch (d.kind) {
+    case 'uninitialized': return v.revision === 0 && keysWithin(d,['kind']);
+    case 'complete': return !v.controls.length && keysWithin(d,['kind']);
+    case 'notice': return keysWithin(d,['kind','reason']) && ['assessment_recorded','protected_hold',
+      'result_expired','content_unavailable','resource_unavailable','issue_expired'].includes(String(d.reason))
+      && typeof d.reason === 'string';
+    case 'assessment': return !v.controls.length && keysWithin(d,['kind','question']) && questionProjection(d.question,detail);
+    case 'teaching': return keysWithin(d,['kind','response']) && teachingResponse(d.response,session)
+      && !d.response.recommendedAssetId && !d.response.recommendedActivityId;
+    case 'material': return keysWithin(d,['kind','purpose','text','requestedLanguage','actualLanguage','fallback','trust'])
+      && typeof d.purpose === 'string' && ['guide','diagnostic','clue','detail','guided_steps','example',
+        'alternative_explanation','reinforcement'].includes(d.purpose) && text(d.text, 8000)
+      && d.requestedLanguage === session.requestedLanguage && (d.actualLanguage === 'en' || d.actualLanguage === 'mr')
+      && d.fallback === (d.actualLanguage !== d.requestedLanguage) && d.trust === 'synthetic';
+    default: return false;
+  }
+}
+
 export function createEducationClient(capability: string, lifetime: AbortSignal) {
   // Chapter and topic routes address immutable IDs without a parent segment.
   // Validate the whole response before recording any membership for this launch.
@@ -527,6 +686,107 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
 
   // The student allowlist requires literal colon separators and URL-safe ID segments.
   return {
+    async instruction(room: Established, caller: AbortSignal, request?: PostInstructionRequest): Promise<InstructionView> {
+      const {session, context:{detail}} = room;
+      if (!issuedId(session.sessionId,'session') || session.topicId !== detail.topicId || session.state !== 'active')
+        throw new InstructionError('invalid');
+      const signal = AbortSignal.any([caller,lifetime,AbortSignal.timeout(request ? 35_000 : 10_000)]);
+      let body: string | undefined;
+      if (request) {
+        const {clientRequestId, expectedRevision, expectedStepId, command:c} = request;
+        if (!uuid(clientRequestId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+          (expectedRevision === 0 ? expectedStepId !== null || c.kind !== 'start' :
+            !expectedStepId?.startsWith('step:') || !uuid(expectedStepId.slice(5)) || c.kind === 'start') ||
+          !controls.includes(c.kind) || (c.kind === 'start' && !detail.objectives.some(o => o.objectiveId === c.objectiveId)) ||
+          ((c.kind === 'reply' || c.kind === 'doubt') && !validMessageText(c.text))) throw new InstructionError('invalid');
+        const command = c.kind === 'start' ? {kind:c.kind,objectiveId:c.objectiveId} :
+          c.kind === 'reply' || c.kind === 'doubt' ? {kind:c.kind,text:c.text} : {kind:c.kind};
+        body = JSON.stringify({clientRequestId,expectedRevision,expectedStepId,command});
+        if (new TextEncoder().encode(body).length > 8192) throw new InstructionError('invalid');
+      }
+      signal.throwIfAborted();
+      let status: number | undefined;
+      try {
+        const response = await fetch('/api/education/v1/sessions/'+session.sessionId+'/instruction',{
+          method:body ? 'POST':'GET', mode:'same-origin', cache:'no-store', redirect:'error', signal,
+          headers:{'x-myra-student-launch':capability,...(body && {'Content-Type':'application/json'})}, ...(body && {body}),
+        });
+        status = response.status;
+        if (status === 401 || status === 403) {
+          void response.body?.cancel().catch(()=>{});
+          throw new InstructionError('access');
+        }
+        const invalid = new InstructionError('invalid');
+        const length = response.headers.get('content-length');
+        if (!response.body || response.redirected || (length !== null && (!/^\d+$/.test(length) || Number(length)>32768))
+          || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type') ?? '')) {
+          void response.body?.cancel().catch(()=>{});
+          throw invalid;
+        }
+        const bytes = await readBoundedBody(response.body,length,32768,invalid,signal,()=>signal.throwIfAborted())
+          .catch(error => { void response.body?.cancel().catch(()=>{}); throw error; });
+        signal.throwIfAborted();
+        const data: unknown = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+        if (status === 200 && instructionView(data,room)) return data;
+        const error = record(data) && record(data.error) ? data.error : {};
+        if (status === 422 && error.code === 'CONTENT_UNAVAILABLE' && text(error.message,500))
+          throw new InstructionError('clarify',error.message as string);
+        if (status === 504 || (status === 503 && error.code === 'MODEL_UNAVAILABLE')) throw new InstructionError('model');
+        if (status === 409 && error.code === 'SESSION_NOT_ACTIVE') throw new InstructionError('inactive');
+        throw new InstructionError('refresh');
+      } catch (error) {
+        if (error instanceof InstructionError) throw error;
+        throw new InstructionError(request && error instanceof TypeError && !signal.aborted &&
+          (status === undefined || status === 200) ? 'lost' : 'refresh');
+      }
+    },
+    async speech(sessionId: StartSessionResponse['sessionId'], input: SpeechRequest, caller: AbortSignal,
+      current: () => boolean): Promise<Uint8Array> {
+      const started = performance.now();
+      const wallStart = Date.now();
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([caller, lifetime, deadline.signal]);
+      // The caller aborts on invalidation. Recheck ownership even when a late fetch ignores abort.
+      function check() {
+        let owned = false;
+        try { owned = current(); } catch { throw new SpeechError('cancelled'); }
+        if (!owned || caller.aborted || lifetime.aborted) throw new SpeechError('cancelled');
+        const remaining = 25_000 - Math.max(performance.now() - started, Date.now() - wallStart);
+        if (deadline.signal.aborted || remaining <= 0) throw new SpeechError('timeout');
+        return remaining;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let response: Response | undefined;
+      try {
+        check();
+        if (!issuedId(sessionId, 'session') || !record(input) || !keysWithin(input, ['turnId']) ||
+            !Object.hasOwn(input, 'turnId')) throw new SpeechError('invalid');
+        const { turnId } = input;
+        if (!issuedId(turnId, 'turn')) throw new SpeechError('invalid');
+        const url = '/api/education/v1/sessions/' + sessionId + '/voice/speech';
+        const init: RequestInit = { method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { 'x-myra-student-launch': capability, 'Content-Type': 'application/json' },
+          signal, body: JSON.stringify({ turnId }) };
+        const remaining = check();
+        timer = setTimeout(() => deadline.abort(), remaining);
+        check();
+        response = await fetch(url, init);
+        check();
+        const bytes = await readSpeechBody(response, signal, check);
+        check();
+        if (response.status !== 200) throw speechFailure(response.status, bytes);
+        if (!isSpeechWave(bytes)) throw new SpeechError('media');
+        check();
+        return bytes;
+      } catch (error) {
+        if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {});
+        check();
+        if (error instanceof SpeechError) throw error;
+        throw new SpeechError('transport');
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async startActivity(room: Established, input: StartActivityRequest, caller: AbortSignal, owns: () => boolean) {
       const expires = performance.now() + 8000;
       if (!supportsLamp(room) || room.session.state !== 'active' || !record(input)
@@ -620,6 +880,49 @@ export function createEducationClient(capability: string, lifetime: AbortSignal)
         throw error instanceof SessionCreationError ? error : new SessionCreationError('unconfirmed');
       } finally {
         clearTimeout(timer);
+      }
+    },
+    async progress(input: GetProgressRequest, caller: AbortSignal, current = () => true): Promise<GetProgressResponse> {
+      const expires = performance.now() + 5000;
+      const timer = new AbortController();
+      const signal = AbortSignal.any([caller, lifetime, timer.signal]);
+      let handle: ReturnType<typeof setTimeout> | undefined;
+      function guard() {
+        if (!current() || caller.aborted || lifetime.aborted) throw new ProgressError('cancelled');
+        if (signal.aborted || performance.now() >= expires) throw new ProgressError('timeout');
+      }
+      try {
+        guard();
+        if (!record(input) || Object.getPrototypeOf(input) !== Object.prototype
+          || !keysWithin(input, ['subjectId'])) throw new ProgressError('local');
+        const subject: unknown = input.subjectId;
+        let url = '/api/education/v1/progress';
+        if (subject !== undefined) {
+          if (!id(subject, 'subject')) throw new ProgressError('local');
+          url += '?subjectId=' + encodeURIComponent(subject);
+        }
+        const init: RequestInit = { method: 'GET', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { 'x-myra-student-launch': capability }, signal };
+        const remaining = expires - performance.now();
+        if (remaining <= 0) throw new ProgressError('timeout');
+        handle = setTimeout(() => timer.abort(), remaining);
+        guard();
+        const response = await fetch(url, init);
+        guard();
+        const body: unknown = await response.json().catch(error => {
+          if (response.status !== 200) return null;
+          throw new ProgressError(error instanceof TypeError ? 'network' : 'invalid');
+        });
+        guard();
+        if (response.status !== 200) throw progressFailure(response.status, body);
+        if (!progressResponse(body)) throw new ProgressError('invalid');
+        guard();
+        return body;
+      } catch (error) {
+        guard();
+        throw error instanceof ProgressError ? error : new ProgressError('network');
+      } finally {
+        if (handle !== undefined) clearTimeout(handle);
       }
     },
     async catalog({ language }: GetCatalogRequest, signal: AbortSignal) {

@@ -1,0 +1,82 @@
+.mission-shell {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+  padding: clamp(.875rem, 3vw, 2rem);
+  background: #FAF8F2;
+  color: #172B43;
+  border-radius: 1.25rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.mission-shell :is(header, section, aside, .mission-layout, .mission-actions) {
+  min-inline-size: 0;
+}
+
+.mission-shell h2 {
+  font-size: clamp(1.4rem, 1.1rem + 1vw, 2rem);
+  margin: 0;
+}
+
+.mission-shell p { margin: 0; }
+.mission-shell .mission-status { color: #12665C; font-weight: 700; }
+
+.mission-shell .mission-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+}
+
+.mission-shell aside {
+  align-self: start;
+  padding: 1rem;
+  background: #FFF0C2;
+  border-radius: 1rem;
+}
+
+.mission-shell .mission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+.mission-shell .mission-actions button {
+  font: inherit;
+  font-weight: 700;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: .5rem 1rem;
+  border: 2px solid #12665C;
+  border-radius: .875rem;
+  color: white;
+  background: #12665C;
+  cursor: pointer;
+}
+
+.mission-shell .mission-actions .mission-exit {
+  color: #12665C;
+  background: transparent;
+}
+
+.mission-shell .mission-actions button:disabled {
+  color: #172B43;
+  background: transparent;
+  border-style: dashed;
+  cursor: default;
+}
+
+.mission-shell :focus-visible {
+  outline: 3px solid #964810;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mission-shell, .mission-shell * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

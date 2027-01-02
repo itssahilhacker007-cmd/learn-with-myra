@@ -42,6 +42,7 @@ function Options({ items, empty, choose }: {
 
 export function SessionAction({ context, actions }: { context: ClassroomContext; actions?: ClassroomActions }) {
   const state = actions?.state;
+  const [language,setLanguage] = useState<NonNullable<ClassroomContext['language']>>('en');
   if (state?.status === 'pending') return <p role="status">Creating your classroom session…</p>;
   if (state?.status === 'unconfirmed') return <p role="alert">Session creation could not be confirmed.
     A session may already exist. Another request cannot be sent in this launch.</p>;
@@ -49,8 +50,12 @@ export function SessionAction({ context, actions }: { context: ClassroomContext;
     <button className="primary" type="button" onClick={actions?.open}>Open classroom · {state.context.detail.title}</button></>;
   return <>{(state?.status === 'local' || state?.status === 'rejected') && <p role="alert">
     {state.status === 'local' ? 'The request could not be sent.' : 'The backend declined the session request.'}</p>}
+    <label>Teaching language <select value={language}
+      onChange={e => setLanguage(e.target.value as typeof language)}>
+      <option value="en">English</option><option value="mr">मराठी</option><option value="mixed">English + मराठी</option>
+    </select></label>
     <button className="primary" type="button" disabled={!actions || state?.status === 'unavailable' || !matchesSelection(context)}
-      onClick={() => actions?.start(context)}>Start learning</button></>;
+      onClick={() => actions?.start({...context,language})}>Start learning</button></>;
 }
 
 function TopicDetails({ data, action }: { data: GetTopicResponse; action: React.ReactNode }) {
@@ -84,16 +89,20 @@ export function CatalogResult({ page, state, navigate, retry, actions }: {
   return null;
 }
 
-function LiveRead({ page, client, navigate, actions }: { page: RemotePage; client: EducationClient; navigate: Navigate; actions?: ClassroomActions }) {
+function LiveRead({ page, client, navigate, actions, onAccessLost }: { onAccessLost?: () => void; page: RemotePage; client: EducationClient; navigate: Navigate; actions?: ClassroomActions }) {
   const [state, setState] = useState<ReadState<Result>>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => startRead(signal => loadPage(client, page, signal), setState), [client, page, attempt]);
+  useEffect(() => startRead(signal => loadPage(client, page, signal), result => {
+    if (result.status === 'error' && result.error.kind === 'access') onAccessLost?.();
+    setState(result);
+  }), [client, page, attempt, onAccessLost]);
   return <CatalogResult actions={actions} page={page} state={state} navigate={navigate} retry={() => {
     setState({ status: 'loading' }); setAttempt(current => current + 1);
   }}/>;
 }
 
-export function CatalogExplorer({ page, navigate, home, connection, client, actions }: {
+export function CatalogExplorer({ page, navigate, home, connection, client, actions, onAccessLost }: {
+  onAccessLost?: () => void;
   page: CatalogPage; navigate: Navigate; home: () => void; connection: ConnectionState; client?: EducationClient; actions?: ClassroomActions;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -112,6 +121,6 @@ export function CatalogExplorer({ page, navigate, home, connection, client, acti
       ? 'Student connection unavailable. Reopen the student application.' : 'Waiting for the student connection…'}</p>
       : page.level === 'subject' ? <><h2>Chapters</h2><Options items={page.subject.chapters.map(c => ({ id: c.chapterId, label: c.label }))}
         empty="No chapters are listed for this subject." choose={id => { const next = chooseChapter(page.subject, id); if (next) navigate(next); }}/></>
-      : <div key={key}><LiveRead actions={actions} page={page} client={client} navigate={navigate}/></div>}
+      : <div key={key}><LiveRead onAccessLost={onAccessLost} actions={actions} page={page} client={client} navigate={navigate}/></div>}
   </section>;
 }

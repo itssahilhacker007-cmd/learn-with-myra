@@ -1,0 +1,94 @@
+.light-laboratory {
+  color: #172B43;
+  background: #FAF8F2;
+  container-type: inline-size;
+}
+
+.light-laboratory .light-workspace {
+  display: grid;
+  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.light-laboratory .light-workspace > div,
+.light-laboratory fieldset {
+  min-inline-size: 0;
+}
+
+.light-laboratory figure,
+.light-laboratory fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.light-laboratory svg {
+  display: block;
+  height: auto;
+  max-inline-size: 100%;
+}
+
+.light-laboratory figcaption ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.25rem;
+  padding: 0;
+  margin: .875rem 0 .5rem;
+  list-style: none;
+  font-weight: 650;
+}
+
+.light-laboratory figcaption li::before {
+  content: "";
+  display: inline-block;
+  width: .875rem;
+  height: .875rem;
+  margin-inline-end: .5rem;
+  vertical-align: middle;
+  border: 2px solid #172B43;
+}
+
+.light-laboratory .light-key-light::before { background: #FFD568; border-radius: 50%; }
+.light-laboratory .light-key-object::before { background: #62E0CB; width: .35rem; }
+.light-laboratory .light-key-screen::before { background: #FFF0C2; width: .625rem; }
+.light-laboratory .light-key-shadow::before {
+  background: repeating-linear-gradient(135deg, #172B43 0 3px, #9AB4CC 3px 5px);
+}
+
+.light-laboratory .mission-shell .light-reading {
+  margin: 1rem 0;
+  padding: .875rem 1rem;
+  border-inline-start: .3rem solid #12665C;
+  background: #E1F2EA;
+  font-weight: 650;
+}
+
+.light-laboratory legend,
+.light-laboratory h3 {
+  font-weight: 700;
+  margin: 0 0 .75rem;
+  padding: 0;
+}
+
+.light-laboratory .mission-shell .mission-actions button {
+  box-sizing: border-box;
+  min-block-size: max(44px, 2.75rem);
+  flex: 1 1 10rem;
+}
+
+.light-laboratory .mission-shell aside button[aria-pressed="false"] {
+  color: #12665C;
+  background: #FAF8F2;
+}
+
+.light-laboratory aside button[aria-pressed="true"]::before { content: "✓ "; }
+.light-laboratory .mission-shell aside [role="status"] p {
+  margin: 1rem 0;
+  font-size: 1.1rem;
+}
+
+@container (min-width: 56rem) {
+  .light-laboratory .light-workspace {
+    grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr);
+  }
+}
